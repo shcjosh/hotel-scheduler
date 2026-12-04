@@ -44,7 +44,16 @@ export function EmployeeStatsTable({
               <td className="sticky left-0 bg-white px-3 py-1.5 font-medium text-gray-800">
                 {e.nickname ? `${e.nickname} ${e.employee_name}` : e.employee_name}
               </td>
-              <td className="px-2 py-1.5 text-gray-600">{ROLE_LABELS[e.role as keyof typeof ROLE_LABELS] ?? e.role}</td>
+              <td className="px-2 py-1.5 text-gray-600">
+                <span className="inline-flex items-center gap-1">
+                  <span>{ROLE_LABELS[e.role as keyof typeof ROLE_LABELS] ?? e.role}</span>
+                  {(e.is_trainee || e.role === 'trainee') && (
+                    <span className="rounded bg-sky-100 px-1.5 py-0.5 text-[10px] font-semibold text-sky-700">
+                      見習
+                    </span>
+                  )}
+                </span>
+              </td>
               {SHIFT_COLS.map((s) => (
                 <td key={s} className={cn('px-2 py-1.5 text-right font-medium', getShiftStyle(s).text)}>
                   {e.shift_counts[s] ?? 0}

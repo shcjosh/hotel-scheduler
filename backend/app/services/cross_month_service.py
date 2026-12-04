@@ -7,6 +7,8 @@ from sqlalchemy.orm import Session
 from app.database.models import Employee, PreviousMonthLink, ScheduleEntry
 from app.services.employee_service import (
     HOUSEKEEPING_ROLE,
+    PT_ROLE,
+    is_schedulable_on,
     not_housekeeping_clause,
     visible_in_month_clause,
 )
@@ -127,7 +129,14 @@ def auto_load_from_prev_month(db: Session, year: int, month: int) -> bool:
             )
         )
         for emp in employees:
-            shifts = [by_emp_day.get((emp.id, d)) for d in last_days]
+            shifts = [
+                (
+                    by_emp_day.get((emp.id, d), "OFF")
+                    if (emp.role == PT_ROLE and is_schedulable_on(emp, prev_year, prev_month, d))
+                    else by_emp_day.get((emp.id, d))
+                )
+                for d in last_days
+            ]
             db.add(
                 PreviousMonthLink(
                     employee_id=emp.id,

@@ -8,6 +8,22 @@ def _is_manual(emp) -> bool:
     return getattr(emp, "scheduling_mode", "auto") == "manual"
 
 
+def _is_pt(emp) -> bool:
+    return getattr(emp, "role", None) == "pt"
+
+
+def _is_trainee(emp) -> bool:
+    return bool(getattr(emp, "is_trainee", False)) or getattr(emp, "role", None) == "trainee"
+
+
+def pt_allowed_shifts_on(emp, weekday: int) -> set[str]:
+    """PT 在指定星期幾（0=週一..6=週日）可上班班次集合（排除 D）。"""
+    ws = getattr(emp, "weekday_shifts", None)
+    if ws is not None:
+        return set(ws.get(weekday, [])) - {"D"}
+    return set(emp.available_shifts) - {"D"}
+
+
 def _is_partial_month(data, emp) -> bool:
     """月中到職或月中離職：該員本月在職天數不完整。"""
     return (
@@ -24,12 +40,16 @@ def _is_employed_day(data, emp, day: int) -> bool:
 
 
 def _rule_enabled(data, emp, rule):
-    """手動排班員工（含大夜專職與 PT 等）豁免所有個人規則（H2/H3/H4/H8/H9/H12）；
-    其已輸入的格位由 H13 固定，仍計入當日 H1 覆蓋人數與 H15 同行資格。
+    """手動排班員工（含大夜專職與手動 PT 等）豁免所有個人規則（H2/H3/H4/H8/H9/H12）；
+    其已輸入的格位由 H13 固定，仍計入當日 H1 覆蓋人數與 H15 同行資格（PT 不含同行）。
+
+    自動 PT 豁免正職休假規則 H2/H3/H9/H12（改由 H16 約束每週上班天數），保留 H4/H8。
 
     月中到職／離職員工同理：非在職日固定不排班，其週休/連休計數已不完整，
     故不套用 H2/H3/H4/H12（含依 H2 的 H9）；月中到職另跳過 H8 跨月銜接。"""
     if _is_manual(emp):
+        return False
+    if _is_pt(emp) and rule in ("H2", "H3", "H12"):
         return False
     if rule in ("H2", "H3", "H4", "H12") and _is_partial_month(data, emp):
         return False
@@ -128,14 +148,21 @@ def add_h7_available_shifts(model, x, data, fixed):
 
     v1.4.0：D 班不納入一般自動排班，僅於 D 班備援日由 H11/fixed 鎖定為 D；
     非備援日一律禁止自動排 D。手動排班員工由 H13 固定格位，豁免 H7。
+    PT 依當日星期幾查詢 `weekday_shifts`（且一律排除 D）。
     """
     for i, emp in enumerate(data.employees):
         if _is_manual(emp):
             continue
-        avail = set(emp.available_shifts) - {"D"}
+        is_pt = _is_pt(emp)
+        base_avail = set(emp.available_shifts) - {"D"}
         for d in range(data.num_days):
             if (i, d) in fixed:
                 continue
+            avail = (
+                pt_allowed_shifts_on(emp, data.dates[d].weekday())
+                if is_pt
+                else base_avail
+            )
             allowed = avail | {"OFF"}
             for s in ALL_SHIFTS:
                 if s not in allowed:
@@ -177,6 +204,8 @@ def add_h8_cross_month_transition(model, x, data, fixed):
             for off in range(start, 0):
                 j = -off
                 s = _prev_shift(prev, j)
+                if s is None and _is_pt(emp):
+                    s = "OFF"
                 if s is None:
                     unknown = True
                     break
@@ -321,15 +350,15 @@ def add_h15_trainee_mentor(model, x, data, fixed):
     - C 班：同日 C 班需有非見習人員（C 15:30-23:30 的晚間無人重疊）。
     - B 班：B 11:30-19:30 與 A（至 15:30）及 C（15:30 起）重疊，
       因此同日 A、C 都要有非見習人員；B 本身仍維持最多 1 人。
-    - 非見習之本館員工（含手動 PT 等）皆具同行資格；二館支援（tag）與房務不在 data.employees 內。
+    - 非見習、非 PT 之本館員工（含手動一般人員）皆具同行資格；見習生、PT、二館支援（tag）與房務不具帶人資格。
     """
     mentor_idx = [
         j
         for j, emp in enumerate(data.employees)
-        if emp.role != "trainee"
+        if not _is_trainee(emp) and emp.role != "pt"
     ]
     for i, emp in enumerate(data.employees):
-        if emp.role != "trainee" or _is_manual(emp):
+        if not _is_trainee(emp) or _is_manual(emp):
             continue
         for d in range(data.num_days):
             mentor_a = sum(x[j][d]["A"] for j in mentor_idx)
@@ -372,6 +401,85 @@ def add_resign_cutoff(model, x, data, fixed):
                 model.Add(x[i][d]["OFF"] == 1)
 
 
+def add_h16_pt_weekly_days(model, x, data, fixed):
+    """H16：自動排班 PT 每週上班天數上下限（週一～週日，跨月週累計上月天數）。"""
+    weekday_day1 = data.dates[0].weekday()  # 0=週一 .. 6=週日
+    for i, emp in enumerate(data.employees):
+        if not _is_pt(emp) or _is_manual(emp):
+            continue
+        min_d = getattr(emp, "weekly_work_days_min", None)
+        max_d = getattr(emp, "weekly_work_days_max", None)
+        if min_d is None and max_d is None:
+            continue
+
+        designated = set(data.designated_off_days.get(emp.id, []))
+        special = set(data.special_leaves.get(emp.id, []))
+        partial_month = _is_partial_month(data, emp)
+
+        for w_i, w in enumerate(data.weeks):
+            work_sum = sum(x[i][d][s] for d in w for s in WORK_SHIFTS)
+            possible_curr = sum(
+                1
+                for d in w
+                if _is_employed_day(data, emp, d + 1)
+                and (d + 1) not in designated
+                and (d + 1) not in special
+                and len(pt_allowed_shifts_on(emp, data.dates[d].weekday())) > 0
+            )
+
+            if w_i == 0 and weekday_day1 > 0:
+                prev = data.previous_month.get(emp.id)
+                has_prev = prev is not None
+                prev_work = (
+                    sum(
+                        1
+                        for j in range(1, min(weekday_day1, 6) + 1)
+                        if _prev_shift(prev, j) in WORK_SHIFTS
+                    )
+                    if has_prev
+                    else 0
+                )
+                cap = (
+                    max(0, max_d - prev_work)
+                    if (max_d is not None and has_prev)
+                    else max_d
+                )
+                if cap is not None:
+                    model.Add(work_sum <= cap)
+                if min_d is not None and not partial_month and has_prev:
+                    need = max(0, min_d - prev_work)
+                    eff_min = min(need, possible_curr)
+                    if cap is not None:
+                        eff_min = min(eff_min, cap)
+                    if eff_min > 0:
+                        model.Add(work_sum >= eff_min)
+            elif len(w) == 7:
+                if max_d is not None:
+                    model.Add(work_sum <= max_d)
+                if min_d is not None and not partial_month:
+                    eff_min = min(min_d, possible_curr)
+                    if max_d is not None:
+                        eff_min = min(eff_min, max_d)
+                    if eff_min > 0:
+                        model.Add(work_sum >= eff_min)
+            else:
+                if max_d is not None:
+                    model.Add(work_sum <= max_d)
+                if min_d is not None and not partial_month:
+                    last_wd = data.dates[w[-1]].weekday()
+                    future_possible = sum(
+                        1
+                        for wd in range(last_wd + 1, 7)
+                        if len(pt_allowed_shifts_on(emp, wd)) > 0
+                    )
+                    need_now = max(0, min_d - future_possible)
+                    eff_min = min(need_now, possible_curr)
+                    if max_d is not None:
+                        eff_min = min(eff_min, max_d)
+                    if eff_min > 0:
+                        model.Add(work_sum >= eff_min)
+
+
 CONSTRAINT_FUNCTIONS = [
     ("H1", add_h1_daily_coverage),
     ("H2", add_h2_weekly_off_days),
@@ -387,6 +495,7 @@ CONSTRAINT_FUNCTIONS = [
     ("H12", add_h12_consecutive_off),
     ("H13", add_h13_night_manual),
     ("H15", add_h15_trainee_mentor),
+    ("H16", add_h16_pt_weekly_days),
     ("MCAP", add_manager_backup_cap),
     ("RESIGN", add_resign_cutoff),
 ]

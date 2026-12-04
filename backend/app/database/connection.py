@@ -58,6 +58,27 @@ def _run_migrations() -> None:
             conn.exec_driver_sql(
                 "ALTER TABLE employees ADD COLUMN hire_date TEXT"
             )
+        if emp_cols and "weekly_work_days_min" not in emp_cols:
+            conn.exec_driver_sql(
+                "ALTER TABLE employees ADD COLUMN weekly_work_days_min INTEGER"
+            )
+        if emp_cols and "weekly_work_days_max" not in emp_cols:
+            conn.exec_driver_sql(
+                "ALTER TABLE employees ADD COLUMN weekly_work_days_max INTEGER"
+            )
+        if emp_cols and "weekday_shifts" not in emp_cols:
+            conn.exec_driver_sql(
+                "ALTER TABLE employees ADD COLUMN weekday_shifts TEXT"
+            )
+        if emp_cols and "is_trainee" not in emp_cols:
+            conn.exec_driver_sql(
+                "ALTER TABLE employees ADD COLUMN is_trainee INTEGER NOT NULL DEFAULT 0"
+            )
+        if emp_cols:
+            # 舊版 role='trainee' 無痛轉為一般櫃台 + 見習中勾選
+            conn.exec_driver_sql(
+                "UPDATE employees SET role = 'general', is_trainee = 1 WHERE role = 'trainee'"
+            )
         link_cols = {
             row[1]
             for row in conn.exec_driver_sql("PRAGMA table_info(previous_month_links)")

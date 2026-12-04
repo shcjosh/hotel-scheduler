@@ -30,11 +30,11 @@ def _coverage_gaps(data) -> list[dict]:
     """
     gaps: list[dict] = []
     capable_a = any(
-        e.scheduling_mode == "auto" and "A" in e.available_shifts and e.role != "trainee"
+        e.scheduling_mode == "auto" and "A" in e.available_shifts and not e.is_trainee
         for e in data.employees
     )
     capable_c = any(
-        e.scheduling_mode == "auto" and "C" in e.available_shifts and e.role != "trainee"
+        e.scheduling_mode == "auto" and "C" in e.available_shifts and not e.is_trainee
         for e in data.employees
     )
     if not capable_a:
@@ -83,10 +83,17 @@ def solve(req: SolveRequest, db: Session = Depends(get_db)):
                 db, result.diagnostics, req.year, req.month
             )
 
+    out_schedule = result.schedule
     if result.success and result.schedule:
         # 僅覆寫「自動排班」員工的格位；手動模式員工（含大夜、PT）、房務與二館支援完全保留不動。
+        # PT 僅寫入上班日（A/B/C/M）與請假（SPECIAL），沒上班日不寫 OFF（維持 EMPTY）。
         auto_emps = [e for e in data.employees if e.scheduling_mode == "auto"]
         auto_ids = [e.id for e in auto_emps]
+        pt_names = {e.name for e in data.employees if e.role == "pt"}
+        out_schedule = {
+            name: (["EMPTY" if s == "OFF" else s for s in row] if name in pt_names else row)
+            for name, row in result.schedule.items()
+        }
         entries = []
         for emp in auto_emps:
             row = result.schedule.get(emp.name)
@@ -95,6 +102,8 @@ def solve(req: SolveRequest, db: Session = Depends(get_db)):
             for d_idx, shift in enumerate(row):
                 day = d_idx + 1
                 if not data.is_employed_on(emp.id, day):
+                    continue
+                if emp.role == "pt" and shift == "OFF":
                     continue
                 entries.append(
                     {
@@ -125,7 +134,7 @@ def solve(req: SolveRequest, db: Session = Depends(get_db)):
 
     return SolveResponse(
         success=result.success,
-        schedule=result.schedule,
+        schedule=out_schedule,
         error=result.error,
         status=result.status,
         solve_time=round(result.solve_time, 3),

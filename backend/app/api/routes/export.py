@@ -12,7 +12,7 @@ from app.services import schedule_service, stats_service
 router = APIRouter()
 
 WORK_SHIFTS = ("A", "B", "C", "D", "M")
-CSV_MAP = {"OFF": "O", "SPECIAL": "S"}
+CSV_MAP = {"OFF": "O", "SPECIAL": "S", "EMPTY": ""}
 
 
 @router.get("/export/{year}/{month}/csv")

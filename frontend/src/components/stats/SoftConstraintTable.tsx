@@ -18,6 +18,7 @@ const ROWS: { key: string; rule: string; desc: string; ideal: string; good: (v: 
   { key: 's10_weekday_abc_count', rule: 'S10 平日ABC', desc: '平日 3人排1A1B1C', ideal: '越多越好', good: (v) => v >= 0 },
   { key: 's10_weekday_avoid_4p_count', rule: 'S10 平日4人', desc: '平日避免4人白天班', ideal: '0 次', good: (v) => v === 0 },
   { key: 's10_frisat_m_count', rule: 'S10 五六M', desc: '五六排 M 班', ideal: '越多越好', good: (v) => v >= 0 },
+  { key: 's11_pt_work_count', rule: 'S11', desc: 'PT 上班班數（少排優先）', ideal: '依需求', good: (v) => v >= 0 },
 ]
 
 export function SoftConstraintTable({ stats }: SoftConstraintTableProps) {

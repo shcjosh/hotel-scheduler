@@ -42,15 +42,20 @@ def _diff(
     leave_emp_id: int,
     leave_type: str,
 ) -> list[dict]:
+    emp_by_id = {e.id: e for e in data.employees}
     changes = []
     for name, new_row in new.items():
         emp_id = name_to_id.get(name)
         old_row = current.get(name)
         if old_row is None or emp_id is None:
             continue
+        emp = emp_by_id.get(emp_id)
+        is_pt = emp is not None and emp.role == "pt"
         for d, ns in enumerate(new_row):
             if not data.is_employed_on(emp_id, d + 1):
                 continue
+            if is_pt and ns == "OFF":
+                ns = "EMPTY"
             os_ = old_row[d] if d < len(old_row) else None
             if os_ != ns:
                 changes.append({

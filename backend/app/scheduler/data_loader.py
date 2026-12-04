@@ -20,6 +20,7 @@ from app.database.models import (
 from app.scheduler.off_count import count_off_blocks
 from app.services.employee_service import (
     _from_json,
+    _from_weekday_shifts_json,
     is_schedulable_on,
     not_housekeeping_clause,
     visible_in_month_clause,
@@ -34,6 +35,10 @@ class EmployeeData:
     available_shifts: list[str]
     preferred_shift: str | None
     scheduling_mode: str
+    weekly_work_days_min: int | None = None
+    weekly_work_days_max: int | None = None
+    weekday_shifts: dict[int, list[str]] | None = None
+    is_trainee: bool = False
 
 
 @dataclass
@@ -125,6 +130,8 @@ def load(db: Session, year: int, month: int) -> ShiftScheduleData:
         .order_by(Employee.sort_order.asc(), Employee.id.asc())
     ):
         emp_models_by_id[e.id] = e
+        raw_ws = _from_weekday_shifts_json(e.weekday_shifts)
+        parsed_ws = {int(k): v for k, v in raw_ws.items()} if raw_ws is not None else None
         employees.append(
             EmployeeData(
                 id=e.id,
@@ -133,6 +140,10 @@ def load(db: Session, year: int, month: int) -> ShiftScheduleData:
                 available_shifts=_from_json(e.available_shifts),
                 preferred_shift=e.preferred_shift,
                 scheduling_mode=e.scheduling_mode,
+                weekly_work_days_min=e.weekly_work_days_min,
+                weekly_work_days_max=e.weekly_work_days_max,
+                weekday_shifts=parsed_ws,
+                is_trainee=bool(e.is_trainee) or (e.role == "trainee"),
             )
         )
         # 月中到職（到職日在該月內且非 1 日）：設定排班起始日
@@ -233,7 +244,8 @@ def load(db: Session, year: int, month: int) -> ShiftScheduleData:
         for e in employees
         if e.scheduling_mode == "auto"
         and "D" in e.available_shifts
-        and e.role not in ("manager", "trainee")
+        and not e.is_trainee
+        and e.role not in ("manager", "pt")
     ]
     manager_d_ids = [
         e.id

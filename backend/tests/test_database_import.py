@@ -106,5 +106,66 @@ assert con.execute("SELECT name FROM employees").fetchone()[0] == "舊資料"
 con.close()
 print("[PASS] 備份檔保留舊資料，可回滾")
 assert DB_PATH.is_file()
+
+# 6. 舊版 schema DB 匯入後應立即自動跑 migration 補齊欄位，查詢不報 500
+legacy = os.path.join(tmp, "legacy.db")
+con = sqlite3.connect(legacy)
+con.execute(
+    """
+    CREATE TABLE employees (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        name TEXT NOT NULL,
+        nickname TEXT,
+        tag TEXT,
+        resign_date TEXT,
+        hire_date TEXT,
+        sort_order INTEGER NOT NULL DEFAULT 0,
+        role TEXT NOT NULL,
+        available_shifts TEXT NOT NULL,
+        preferred_shift TEXT,
+        scheduling_mode TEXT NOT NULL,
+        is_active INTEGER NOT NULL DEFAULT 1,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+    )
+    """
+)
+con.execute(
+    """
+    CREATE TABLE schedule_entries (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        employee_id INTEGER NOT NULL,
+        year INTEGER NOT NULL,
+        month INTEGER NOT NULL,
+        day INTEGER NOT NULL,
+        shift TEXT NOT NULL,
+        source TEXT NOT NULL,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+    )
+    """
+)
+con.execute(
+    "INSERT INTO employees (name, role, available_shifts, scheduling_mode,"
+    " sort_order, is_active, created_at, updated_at)"
+    " VALUES ('舊版員工', 'general', '[\"A\"]', 'auto', 0, 1, 't', 't'),"
+    "        ('舊見習生', 'trainee', '[\"A\",\"B\",\"C\"]', 'auto', 1, 1, 't', 't')"
+)
+con.commit()
+con.close()
+with open(legacy, "rb") as f:
+    res_legacy = post_import(f.read())
+assert res_legacy["imported"]["employees"] == 2, res_legacy
+db = SessionLocal()
+emps = db.query(Employee).order_by(Employee.sort_order).all()
+db.close()
+assert len(emps) == 2 and emps[0].name == "舊版員工", emps
+assert emps[0].weekly_work_days_min is None
+assert emps[0].weekly_work_days_max is None
+assert emps[0].weekday_shifts is None
+assert emps[0].is_trainee == 0
+assert emps[1].name == "舊見習生" and emps[1].role == "general" and emps[1].is_trainee == 1
+print("[PASS] 舊版 schema DB 匯入後立即自動 migration（含 trainee 轉 general+is_trainee）並可正常查詢")
+
 print("=" * 70)
 print("DATABASE IMPORT ALL CHECKS PASSED")

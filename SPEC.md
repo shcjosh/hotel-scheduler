@@ -1,6 +1,6 @@
 # 飯店排班系統 (Hotel Shift Scheduler) — 規格書（現況）
 
-- 系統版本：`1.4.1-beta`（單一來源 `backend/app/version.py`，FastAPI `/health` 與打包 artifact 命名共用）
+- 系統版本：`1.5.0-beta`（單一來源 `backend/app/version.py`，FastAPI `/health` 與打包 artifact 命名共用）
 - 本檔只描述**現況**（對應實際程式碼）。
 - 版本演進與歷史見 `RELEASE-NOTES.md`；未實作方向與備選方案見 `ROADMAP.md`。
 
@@ -60,15 +60,16 @@ v1.4.0 起「身分（`role`）」、「可上班班次（`available_shifts`）�
 | 一般櫃台 | `general` | `auto` | A/B/C | 無特殊限制；舊資料 `cd_backup` 相容視為一般櫃台（表單不再新增） |
 | 大夜專職 | `night` | `manual`（`source=night_input`） | D（偏好 D） | 清空班表時唯獨保留 `night_input`（須由「清空大夜」清除）；大夜規則開關預設全關閉（`ignore_all=true`） |
 | 管理職 | `manager` | `auto` | M/A/B/C/D（偏好 M） | S8 權重（-15）鼓勵上 M；受每月店長卡班上限約束；D 班備援次順位；PDF 的 M 班預設留白 |
-| 見習生 | `trainee` | `auto` | A/B/C | 自動排班時受 **H15 見習同行**約束（不能單獨卡班，見 §4）；不具同行資格、不納入 D 班備援 |
+| PT（兼職） | `pt` | `auto` | A/B/C（禁 D） | 支援自動／手動。自動排班豁免正職休假規則（H2/H3/H9/H12/S6/S9），保留 H4/H5/H8；依 **H16** 設定每週上班天數上下限（跨月週累計上月天數）與 **H7** 星期可上班班次表（`weekday_shifts`）；**S11（-11）少排優先**（優先補人力與避開店長卡班）；不納入 D 班備援、不具帶見習生資格；指定不來日無每月 2 天與連休上限；不寫入 `OFF`（班表留空、PDF 僅顯示上班日與請假，不畫 `/`、`X`） |
+| 見習中（獨立勾選） | `is_trainee=1` | 依身分 | 依身分 | v1.5.0-beta 起獨立為勾選狀態（舊 `role='trainee'` 自動轉為 `general + is_trainee=1`），可搭配一般櫃台或 PT 等本館櫃台使用；自動排班受 **H15 見習同行**約束（不能單獨卡班，見 §4）、不具同行資格、不納入 D 班備援；PDF 類別欄依身分顯示「見習／PT見習／店長見習／大夜見習」 |
 | 外部支援 | 任意 + `tag` | 完全手動 | A1/C1/D1 | 帶標籤（如「二館」）員工：獨立規則，僅可排 `A1/C1/D1/空`（不可排假別）、豁免個人規則、不進求解／PDF 統計／特休／跨月，支援班次計入當日 H1 下限覆蓋 |
 | 房務 | `housekeeping` | 完全手動（畫筆） | A | 固定只上 A（09:00-18:00）／假別（SPECIAL）／休；與櫃台互不干涉：不進求解/驗證/統計/休假/跨月，分群查詢（見 §11）；支援假別，現階段僅特休（SPECIAL）計入週年制/統計（見 §7.1） |
 
 - 員工欄位另含：`nickname`（暱稱，顯示與 PDF 用）、`sort_order`（自訂排序，
-  排班表/統計/PDF 依序顯示）、`available_shifts`（JSON）、`preferred_shift`、
-  `scheduling_mode`（`auto`｜`manual`）、`resign_date`（最後上班日 YYYY-MM-DD，見 §3.1）、
+  排班表/統計/PDF 依序顯示）、`available_shifts`（JSON；PT 由 `weekday_shifts` 7 天聯集自動同步）、`preferred_shift`、
+  `scheduling_mode`（`auto`｜`manual`）、`is_trainee`（是否見習中，布林）、`weekly_work_days_min` / `weekly_work_days_max`（PT 每週上班天數上下限，可空）、`weekday_shifts`（PT 週一～週日 `"0"~"6"` 可上班班次 JSON，可空）、`resign_date`（最後上班日 YYYY-MM-DD，見 §3.1）、
   `hire_date`（到職日 YYYY-MM-DD，供特休週年制計算，見 §7.1）
-- **D 班備援指派鏈**（求解前自動）：所有「`scheduling_mode=auto` 且 `available_shifts` 含 `D`（排除見習生）」的人員，順位為 **非管理職櫃台 → 管理職 → 無法指派**（避開當日休假／請假／已離職者）；
+- **D 班備援指派鏈**（求解前自動）：所有「`scheduling_mode=auto` 且 `available_shifts` 含 `D`（排除見習生與 PT）」的人員，順位為 **非管理職櫃台 → 管理職 → 無法指派**（避開當日休假／請假／已離職者）；
   無法指派時求解直接失敗並列出該日與原因，UI 可「略過該備援日並重排」
 
 ### 3.1 在職期間：到職日（`hire_date`）與離職日（`resign_date`）
@@ -84,7 +85,7 @@ v1.4.0 起「身分（`role`）」、「可上班班次（`available_shifts`）�
   軟刪除（`is_active=0`）的員工復原為可見，讓歷史班表回來。
 - `is_active` 保留為軟刪除欄位（向後相容），新流程不再使用。
 
-## 4. 硬性約束（H1~H15，必須滿足）
+## 4. 硬性約束（H1~H16，必須滿足）
 
 實作於 `backend/app/scheduler/constraints/hard.py`。
 
@@ -92,24 +93,24 @@ v1.4.0 起「身分（`role`）」、「可上班班次（`available_shifts`）�
   D≤1。M 不計入覆蓋、無上限。設定「無視所有規則」的大夜不計入 D 上限。
 - **H2 每週休 2 天**：週一至週日為一週，跨月不重置（首週由 H9 處理）。
   完整週（≥5 天）恰好 2 天 OFF；不完整週最多 2 天。OFF = 一般休 + 指定休；
-  請假（SPECIAL）不計入。
-- **H3 週末休假**：非大夜每人每月週六+週日 OFF 加總**恰好 2**；大夜專職 ≤2。
+  請假（SPECIAL）不計入（自動 PT 豁免，改由 H16 約束）。
+- **H3 週末休假**：非大夜、非 PT 每人每月週六+週日 OFF 加總**恰好 2**；大夜專職 ≤2。
 - **H4 連續上班上限**：任意連續 6 天內至少 1 天 OFF 或 SPECIAL
   （= 最多連續上班 5 天；請假/特休可中斷累計）。
 - **H5 班次銜接禁止**（隔 1 天休/特休即可）：C→A、D→A、D→C、D→M。
-- **H6 指定休假**：指定休當日固定為 OFF。
-- **H7 可用班次**：自動排班時，非固定格只能排 `(available_shifts - {'D'}) ∪ OFF`（**非 D 班備援日一律禁止自動排 D**，即使有勾選 D 亦僅於 D 班備援日由 H11 指派）。於班表手動改格排入未勾選班別時，不阻擋存檔，格位檢查與整月驗證改以 **H7 軟性警告（可略過）** 呈現；手動模式員工完全豁免。
+- **H6 指定休假**：指定休當日固定為 OFF（PT 不來日亦同，且無每月 2 天與連休上限）。
+- **H7 可用班次**：自動排班時，非固定格只能排 `(available_shifts - {'D'}) ∪ OFF`（PT 依當日星期查詢 `weekday_shifts` 且一律禁排 `D`；**非 D 班備援日一律禁止自動排 D**，即使有勾選 D 亦僅於 D 班備援日由 H11 指派）。於班表手動改格排入未勾選班別時，不阻擋存檔，格位檢查與整月驗證改以 **H7 軟性警告（可略過）** 呈現；手動排 PT 的 D 班則回報硬性違規並於寫入端擋下；手動模式員工完全豁免。
 - **H8 跨月銜接**：載入上月最後 6 天。①上月末日班次 → 本月首日套用 H5；
-  ②跨月連續上班視窗（上月尾段無休 → 本月開頭 6 天視窗內至少 1 天休/特休）。
+  ②跨月連續上班視窗（上月尾段無休 → 本月開頭 6 天視窗內至少 1 天休/特休；PT 既有上月連結之空白格視為休）。
 - **H9 跨月週**：本月首週 = 上月部分（previous_month_links 的 OFF 天數，最多 6 天）+
-  本月部分合計恰好 2 天 OFF。上月部分缺資料時退回 H2 式判斷（不誤加休假）。
+  本月部分合計恰好 2 天 OFF（自動 PT 豁免，改由 H16 跨月累計上班天數）。上月部分缺資料時退回 H2 式判斷（不誤加休假）。
   求解失敗診斷（v1.3.1）會檢查「本月可用天數不足」與「指定休假超過應休額度」，
   回報 `h9_cross_month_off` 並建議調整上月最後一週或本月跨月週的休假。
 - **H10 一人一天一班**：每人每天恰好 1 個班次（含 OFF）。
-- **H11 D 班備援**：備援日被指派者（勾選 D 班之非管理職自動人員 → 管理職）固定排 D，且當日 C 班由他人（含手動人員）或外部支援遞補
+- **H11 D 班備援**：備援日被指派者（勾選 D 班之非管理職/非見習/非 PT 自動人員 → 管理職）固定排 D，且當日 C 班由他人（含手動人員）或外部支援遞補
   （館內無人可遞補 C 時，自動支援偵測會產生當日 C 班支援請求並繼續求解）。
-- **H12 連休**：每人每月 1~2 次「連休」（定義見 §8）。
-- **H13 手動排班固定**：所有 `scheduling_mode=manual` 員工（含大夜專職與一般手動人員如 PT）在求解模型中固定為班表已輸入值（未輸入日於求解模型內視為 OFF，但不寫回 DB）；其已排之 A/B/C/D 仍計入當日 H1 覆蓋人數。
+- **H12 連休**：正職每人每月 1~2 次「連休」（定義見 §8；自動 PT 豁免）。
+- **H13 手動排班固定**：所有 `scheduling_mode=manual` 員工（含大夜專職與手動 PT）在求解模型中固定為班表已輸入值（未輸入日於求解模型內視為 OFF，但不寫回 DB）；其已排之 A/B/C/D 仍計入當日 H1 覆蓋人數。
 - **H14 一天最多一個支援請求**：同日（day>0）最多只能有一筆支援請求（A/C 合計）。
   自動偵測缺班（`diagnose_support_needs` / `_coverage_gaps`）以「最小化需要支援的天數」
   為目標，同日 A、C 都缺時只產生一筆、**外部優先 A**（他們比較喜歡上 A 班）；
@@ -117,14 +118,18 @@ v1.4.0 起「身分（`role`）」、「可上班班次（`available_shifts`）�
   真的排不出就求解失敗並在診斷/驗證中呈現。手動/自動建立請求皆受此限制（同日已有請求 → 擋下）；
   全月請求（day=0）不受限。驗證報告以 H14 列出違規。
 - **H15 見習同行**：見習生（自動模式）不能單獨卡班。
-  - A 班（07:30–15:30）：同日 A 班至少一位非見習人員（上午時段無其他班可重疊）。
-  - C 班（15:30–23:30）：同日 C 班至少一位非見習人員（晚間時段無其他班可重疊）。
+  - A 班（07:30–15:30）：同日 A 班至少一位非見習且非 PT 人員（上午時段無其他班可重疊）。
+  - C 班（15:30–23:30）：同日 C 班至少一位非見習且非 PT 人員（晚間時段無其他班可重疊）。
   - B 班（11:30–19:30）：與 A（至 15:30）及 C（15:30 起）重疊，因此同日 A、C
-    都要有非見習人員；B 班本身仍維持最多 1 人（可以是見習生）。
-  - 導師不指定專人：所有非見習之本館員工（含手動人員如 PT）皆可帶；
-    另一位見習生、房務、二館支援（tag）都不算同行人員。
+    都要有非見習且非 PT 人員；B 班本身仍維持最多 1 人（可以是見習生）。
+  - 導師不指定專人：所有非見習、非 PT 之本館員工（含一般手動人員）皆可帶；
+    另一位見習生、PT（可獨立卡班但不能帶見習）、房務、二館支援（tag）都不算同行人員。
   - 因見習生佔名額，A/C 最多 2 人（含見習生）、B 最多 1 人；每個班別每天最多
     一位見習生。
+- **H16 PT 每週上班天數限制**（v1.5.0-beta）：自動排班 PT 以週一～週日為一週，滿足 `weekly_work_days_min ≤ 本週上班天數 ≤ weekly_work_days_max`（皆可留空）。
+  - 跨月首週（有 `previous_month_links` 時）累計上月同週已上班天數；
+  - 若該週因指定不來日／請假／星期不可上班或月中到離職導致可排天數少於下限，下限自動放寬為該週實際可排天數；
+  - 月末不完整週先扣除同週落在下月星期可上班日數再計當月必須排滿的下限（例如只上週一～三且月末為週三時，當月該週仍須排滿下限）。
 - **店長卡班上限（MCAP；非 H 編號）**：每月設定 `manager_backup_cap:{y}:{m}` =
   每位自動排班管理職（店長）可被排 A/C 的格數上限，留空 = 不限制。求解時為硬性上限；
   超過上限的缺口由 solve 流程自動轉為支援請求（見 §13.3）。僅約束求解，
@@ -134,7 +139,7 @@ v1.4.0 起「身分（`role`）」、「可上班班次（`available_shifts`）�
 - **手動模式（`scheduling_mode=manual`）**：求解器、驗證報告、格位即時檢查一律豁免所有個人規則（H2~H9/H12 與軟性規則）。
 - **大夜規則開關**（`role=night`）：逐人逐條 H2/H3/H4/H12 開關 + 「無視所有規則」（`rule_name='ALL'`），**v1.4.0 起預設全部關閉（`ignore_all=true`）**；僅在使用者明確取消勾選「無視所有規則」並開啟個別規則時，才於驗證報告／大夜驗證／格位即時檢查中呈現。
 
-## 5. 軟性約束（S1~S3、S5~S10，最大化目標函數）
+## 5. 軟性約束（S1~S3、S5~S11，最大化目標函數）
 
 實作於 `constraints/soft.py`（S4 已於 v1.0.3 移除，編號不遞補）。
 
@@ -143,12 +148,13 @@ v1.4.0 起「身分（`role`）」、「可上班班次（`available_shifts`）�
 | S1 | 避免 5 連續上班 | -10 | 每出現一個連續 5 天上班視窗 |
 | S2 | B→A 避免 | -5 | 含跨月（上月末日為 B → 本月首日 A） |
 | S3 | C→B 避免 | -5 | 含跨月 |
-| S5 | 偏好班次 | +5 | 非固定格排到 preferred_shift |
-| S6 | 公平分配 | -3 | 各自動排班員工總上班天數 (max-min)（排除手動模式員工） |
+| S5 | 偏好班次 | +5（PT +2） | 非固定格排到 preferred_shift（PT 僅作選班決勝，不誘發額外排班） |
+| S6 | 公平分配 | -3 | 各全職自動排班員工總上班天數 (max-min)（排除手動模式、月中到離職與 PT） |
 | S7 | D 備援最小化（已併入 H7） | 0 | v1.4.0 起非備援日已硬性禁止自動排 D，保留統計鍵值向後相容 |
 | S8 | 管理職備援最小化 | -15 | 自動排班之 manager 排 A/B/C/D（>S5，確保優先上 M；覆蓋不足仍可備援）；另受 §4 店長卡班上限硬性約束 |
-| S9 | 連休 2 次優先 | +8 | 每人連休次數；**跨月公平（K.1 B 級）**：上月連休 <2 次者權重提高為 +14 |
+| S9 | 連休 2 次優先 | +8 | 正職每人連休次數（排除 PT）；**跨月公平（K.1 B 級）**：上月連休 <2 次者權重提高為 +14 |
 | S10 | 白天班組合 | 見下 | 五六：恰 2A+2C（B=0）+18、恰 1A+1B+1C +15、M 每人 +6；平日：恰 1A+1B+1C +5、白天班 ≥4 人 -10 |
+| S11 | PT 少排優先 | -11 | 自動 PT 每上一班扣 11 分：不缺人時不硬排 PT；缺人力（H1）、避免店長卡班（S8 -15 > 11）或五六湊 2A2C（+18 > 11）時優先排 PT |
 
 - 見習生視為全職一般人力，計入 S6 公平分配與 S10 白天班組合。
 
@@ -246,7 +252,7 @@ v1.4.0 起「身分（`role`）」、「可上班班次（`available_shifts`）�
 
 | 表 | 用途 / 重點欄位 |
 |---|---|
-| `employees` | name, nickname, tag, sort_order, role(`general`\|`night`\|`cd_backup`\|`manager`\|`housekeeping`\|`trainee`), available_shifts(JSON), preferred_shift, scheduling_mode(`auto`\|`manual`), resign_date（最後上班日，見 §3.1）, hire_date（到職日，見 §7.1）, is_active（軟刪除，向後相容） |
+| `employees` | name, nickname, tag, sort_order, role(`general`\|`night`\|`cd_backup`\|`manager`\|`housekeeping`\|`pt`), is_trainee(0\|1), available_shifts(JSON), preferred_shift, scheduling_mode(`auto`\|`manual`), weekly_work_days_min, weekly_work_days_max, weekday_shifts(JSON), resign_date（最後上班日，見 §3.1）, hire_date（到職日，見 §7.1）, is_active（軟刪除，向後相容） |
 | `schedule_entries` | employee_id, y/m/d, shift, source(`auto`\|`manual`\|`night_input`\|`backup`\|`designated`\|`special`)；UNIQUE(emp,y,m,d) |
 | `designated_off_days` | 指定休假；每人每月 ≤2（應用層驗證）；UNIQUE(emp,y,m,d) |
 | `special_leaves` | 請假；+ `leave_type`（預設 SPECIAL）；UNIQUE(emp,y,m,d) |
@@ -421,21 +427,22 @@ API：`/schedules/adjust/preview`（dry-run diff）→
 
 ### 13.4 失敗診斷（`diagnostics.py`）
 
-cause 類型：`coverage_gap`（無人可上 A/C）、`over_capacity`（非大夜 >7 人）、
+cause 類型：`coverage_gap`（無人可上 A/C）、`over_capacity`（每週最低工班需求 > 35 班：正職 5 天/週 + PT `weekly_work_days_min`）、
 `designated_over_limit`（指定休 >2）、`leave_weekend_conflict`（平日請假過多
 被迫週末休 >2）、`weekly_off_shortage`（請假涵蓋整週導致無天數排 OFF）、
 `d_backup_gap`（備援日無人遞補 C）、`d_backup_unfillable`（備援無法指派）、
 `cross_month_conflict`（上月末班次與本月 1 日固定格衝突）、`night_violation`、
-`trainee_mentor_gap`（見習生缺少可帶人的非見習 A/C 人力）、`unknown`。
+`trainee_mentor_gap`（見習生缺少可帶人的非見習且非 PT A/C 人力）、`unknown`。
 各 cause 含 severity/message/suggestion。
 
 ### 13.5 規則驗證器（`validator.py`）
 
-`validate()`（H1~H15 結構化違規）+ `validate_soft()`（S1/S2/S3/S7/S8/S9/S10 警告；
+`validate()`（H1~H16 結構化違規）+ `validate_soft()`（S1/S2/S3/S7/S8/S9/S10 警告；
 S5/S6 由 `count_preferred_unsatisfied` / `compute_fairness_spread` 另算）+
-`RULE_DESCRIPTIONS`（H1~H15 + S1~S3、S5~S10 共 24 條）。用於整月驗證報告、
+`RULE_DESCRIPTIONS`（H1~H16 + S1~S3、S5~S11 共 26 條）。用於整月驗證報告、
 大夜驗證、validate-cell、診斷。全部尊重「無視所有規則」的排除。
 H14 由 `data.support_requests`（非 ignored 的每日班次集合）判定同日 ≥2 班。
+PT 僅寫入上班日與請假（未上班日維持空白 `EMPTY`），PDF 類別欄顯示 `PT` 且不畫 `/`、`X` 休假斜線。
 
 ## 14. 啟動與生命週期
 

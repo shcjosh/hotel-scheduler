@@ -48,6 +48,11 @@ export function targetForTool(
     return ['A1', 'C1', 'D1'].includes(tool.shift) ? { shift: tool.shift } : null
   }
 
+  if (employee.role === 'pt') {
+    if (tool.kind === 'leave') return { shift: 'SPECIAL', leaveType: tool.code }
+    return ['A', 'B', 'C', 'M'].includes(tool.shift) ? { shift: tool.shift } : null
+  }
+
   if (tool.kind === 'leave') return { shift: 'SPECIAL', leaveType: tool.code }
 
   return ['A', 'B', 'C', 'D', 'M', 'OFF'].includes(tool.shift) ? { shift: tool.shift } : null

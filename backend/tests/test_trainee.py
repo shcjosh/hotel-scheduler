@@ -53,8 +53,16 @@ check(
 trainee = employee_service.create_employee(
     db, EmployeeCreate(name="見習甲", role="trainee")
 )
+check(trainee.role == "general" and trainee.is_trainee == 1, "舊版 role='trainee' 自動正規化為 general + is_trainee=1")
 check(trainee.available_shifts == '["A", "B", "C"]', "建立見習生後 available_shifts = A/B/C")
 check(trainee.scheduling_mode == "auto", "建立見習生後為自動排班")
+
+trainee_direct = employee_service.create_employee(
+    db, EmployeeCreate(name="見習直設", role="general", is_trainee=True)
+)
+check(trainee_direct.role == "general" and trainee_direct.is_trainee == 1, "可直接建立 general + is_trainee=True")
+db.delete(trainee_direct)
+db.commit()
 
 # v1.4.0：見習生與班別/模式脫鉤，可自由勾選 D/M 或切換手動
 trainee_flex = employee_service.create_employee(
@@ -244,8 +252,12 @@ check(
 
 # --- 6. 統計納入見習生 ---
 stats = stats_service.get_month_stats(db, Y, M)
-roles = {row["employee_name"]: row["role"] for row in stats["per_employee"]}
-check(roles.get("見習甲") == "trainee", "月統計納入見習生並標示 role=trainee")
+by_name = {row["employee_name"]: row for row in stats["per_employee"]}
+check(
+    by_name.get("見習甲", {}).get("role") == "general"
+    and by_name.get("見習甲", {}).get("is_trainee") is True,
+    "月統計納入見習生並標示 role=general, is_trainee=True",
+)
 
 db.close()
 

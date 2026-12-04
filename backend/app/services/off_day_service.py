@@ -190,7 +190,8 @@ def add_designated_off(
     )
     if any(d.day == day for d in existing):
         raise ValueError("該日已為指定休假")
-    if len(existing) >= 2:
+    is_pt = emp.role == "pt"
+    if not is_pt and len(existing) >= 2:
         raise ValueError("指定休假每月最多 2 天")
     if (
         db.scalars(
@@ -210,10 +211,11 @@ def add_designated_off(
     )
     db.add(rec)
     db.flush()
-    count, _ = count_consecutive_off(db, emp_id, year, month)
-    if count > 2:
-        db.rollback()
-        raise ValueError(f"連休每月最多 2 次（將造成 {count} 次）")
+    if not is_pt:
+        count, _ = count_consecutive_off(db, emp_id, year, month)
+        if count > 2:
+            db.rollback()
+            raise ValueError(f"連休每月最多 2 次（將造成 {count} 次）")
     db.commit()
     db.refresh(rec)
     return rec

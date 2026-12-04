@@ -24,7 +24,10 @@ from app.schemas.employee import (
 
 HOUSEKEEPING_ROLE = "housekeeping"
 TRAINEE_ROLE = "trainee"
+PT_ROLE = "pt"
 TRAINEE_SHIFTS = {"A", "B", "C"}
+PT_ALLOWED_SHIFTS = {"A", "B", "C", "M"}
+SHIFT_ORDER = ["A", "B", "C", "D", "M"]
 
 
 def validate_role_shifts(role: str, shifts: list[str], mode: str | None = None) -> None:
@@ -33,6 +36,7 @@ def validate_role_shifts(role: str, shifts: list[str], mode: str | None = None) 
     v1.4.0 起櫃台身分與可上班班次／自動手動模式完全脫鉤：
     所有櫃台角色皆可自由勾選 A/B/C/D/M 與切換自動/手動。
     房務仍固定只上 A 且為手動排班。
+    PT 不可排 D 班。
     """
     if role == HOUSEKEEPING_ROLE:
         invalid = [s for s in shifts if s != "A"]
@@ -40,6 +44,9 @@ def validate_role_shifts(role: str, shifts: list[str], mode: str | None = None) 
             raise ValueError("房務人員只能排 A 班")
         if mode is not None and mode != "manual":
             raise ValueError("房務人員僅支援手動排班")
+    elif role == PT_ROLE:
+        if "D" in shifts:
+            raise ValueError("PT 人員不可排 D 班")
 
 
 def month_key(year: int, month: int) -> str:
@@ -124,21 +131,93 @@ def _from_json(raw: str | None) -> list[str]:
     return value if isinstance(value, list) else []
 
 
+def _to_weekday_shifts_json(ws: dict[str, list[str]] | None) -> str | None:
+    if ws is None:
+        return None
+    return json.dumps(ws, ensure_ascii=False)
+
+
+def _from_weekday_shifts_json(raw: str | None) -> dict[str, list[str]] | None:
+    if not raw:
+        return None
+    try:
+        value = json.loads(raw)
+    except (TypeError, ValueError):
+        return None
+    if not isinstance(value, dict):
+        return None
+    return {str(k): list(v) for k, v in value.items() if isinstance(v, list)}
+
+
+def _validate_and_sync_pt(
+    role: str,
+    shifts: list[str],
+    pref: str | None,
+    weekly_min: int | None,
+    weekly_max: int | None,
+    weekday_shifts: dict[str, list[str]] | None,
+    *,
+    pref_explicit: bool = False,
+) -> tuple[list[str], str | None, int | None, int | None, dict[str, list[str]] | None]:
+    if role != PT_ROLE:
+        return shifts, pref, None, None, None
+
+    if weekly_min is not None and weekly_max is not None and weekly_min > weekly_max:
+        raise ValueError("每週最少上班天數不可大於最多天數")
+
+    if weekday_shifts is not None:
+        norm: dict[str, list[str]] = {}
+        for wd in range(7):
+            key = str(wd)
+            day_list = list(weekday_shifts.get(key, []))
+            if "D" in day_list:
+                raise ValueError("PT 人員不可排 D 班")
+            norm[key] = [s for s in SHIFT_ORDER if s in day_list]
+        union = [
+            s for s in SHIFT_ORDER if any(s in norm[str(wd)] for wd in range(7))
+        ]
+        if not union:
+            raise ValueError("星期可上班班次至少須勾選 1 個班別")
+        shifts = union
+        weekday_shifts = norm
+        if pref is not None and pref not in shifts:
+            if pref_explicit:
+                raise ValueError(f"preferred_shift '{pref}' not in available_shifts")
+            pref = None
+    else:
+        if "D" in shifts:
+            raise ValueError("PT 人員不可排 D 班")
+
+    return shifts, pref, weekly_min, weekly_max, weekday_shifts
+
+
 def _apply_defaults(
     *,
     role: str,
     available_shifts: list[str] | None,
     preferred_shift: str | None,
     scheduling_mode: str | None,
-) -> tuple[list[str], str | None, str]:
+    weekly_work_days_min: int | None = None,
+    weekly_work_days_max: int | None = None,
+    weekday_shifts: dict[str, list[str]] | None = None,
+) -> tuple[list[str], str | None, str, int | None, int | None, dict[str, list[str]] | None]:
     defaults = ROLE_DEFAULTS.get(role, ROLE_DEFAULTS["general"])
     shifts = available_shifts if available_shifts is not None else defaults["available_shifts"]
     pref = preferred_shift if preferred_shift is not None else defaults["preferred_shift"]
     mode = scheduling_mode or defaults["scheduling_mode"]
+    shifts, pref, w_min, w_max, ws = _validate_and_sync_pt(
+        role,
+        shifts,
+        pref,
+        weekly_work_days_min,
+        weekly_work_days_max,
+        weekday_shifts,
+        pref_explicit=preferred_shift is not None,
+    )
     if pref is not None and pref not in shifts:
         raise ValueError(f"preferred_shift '{pref}' not in available_shifts")
     validate_role_shifts(role, shifts, mode)
-    return shifts, pref, mode
+    return shifts, pref, mode, w_min, w_max, ws
 
 
 def list_employees(db: Session, *, include_inactive: bool = False) -> list[Employee]:
@@ -153,11 +232,21 @@ def get_employee(db: Session, employee_id: int) -> Employee | None:
 
 
 def create_employee(db: Session, data: EmployeeCreate) -> Employee:
-    shifts, pref, mode = _apply_defaults(
-        role=data.role,
+    role = data.role
+    is_trainee = bool(data.is_trainee)
+    if role == TRAINEE_ROLE:
+        # 舊版 role='trainee' 相容轉為 general + is_trainee=True
+        role = "general"
+        is_trainee = True
+
+    shifts, pref, mode, w_min, w_max, ws = _apply_defaults(
+        role=role,
         available_shifts=data.available_shifts,
         preferred_shift=data.preferred_shift,
         scheduling_mode=data.scheduling_mode,
+        weekly_work_days_min=data.weekly_work_days_min,
+        weekly_work_days_max=data.weekly_work_days_max,
+        weekday_shifts=data.weekday_shifts,
     )
     if data.sort_order is None:
         max_order = db.scalar(
@@ -170,17 +259,24 @@ def create_employee(db: Session, data: EmployeeCreate) -> Employee:
     resign = data.resign_date or None
     if hire and resign and hire > resign:
         raise ValueError("離職日不可早於到職日")
+    tag = data.tag or None
+    if role == HOUSEKEEPING_ROLE or tag:
+        is_trainee = False
     employee = Employee(
         name=data.name,
         nickname=data.nickname or None,
-        tag=data.tag or None,
+        tag=tag,
         resign_date=resign,
         hire_date=hire,
         sort_order=sort_order,
-        role=data.role,
+        role=role,
         available_shifts=_to_json(shifts),
         preferred_shift=pref,
         scheduling_mode=mode,
+        weekly_work_days_min=w_min,
+        weekly_work_days_max=w_max,
+        weekday_shifts=_to_weekday_shifts_json(ws),
+        is_trainee=1 if is_trainee else 0,
     )
     db.add(employee)
     db.commit()
@@ -191,8 +287,9 @@ def create_employee(db: Session, data: EmployeeCreate) -> Employee:
 def update_employee(db: Session, employee: Employee, data: EmployeeUpdate) -> Employee:
     payload = data.model_dump(exclude_unset=True)
 
+    legacy_trainee_role = payload.get("role") == TRAINEE_ROLE
     if "role" in payload:
-        employee.role = payload["role"]
+        employee.role = "general" if legacy_trainee_role else payload["role"]
 
     defaults = ROLE_DEFAULTS.get(employee.role, ROLE_DEFAULTS["general"])
 
@@ -217,6 +314,32 @@ def update_employee(db: Session, employee: Employee, data: EmployeeUpdate) -> Em
     else:
         mode = employee.scheduling_mode
 
+    w_min = (
+        payload["weekly_work_days_min"]
+        if "weekly_work_days_min" in payload
+        else employee.weekly_work_days_min
+    )
+    w_max = (
+        payload["weekly_work_days_max"]
+        if "weekly_work_days_max" in payload
+        else employee.weekly_work_days_max
+    )
+    ws = (
+        payload["weekday_shifts"]
+        if "weekday_shifts" in payload
+        else _from_weekday_shifts_json(employee.weekday_shifts)
+    )
+
+    shifts, pref, w_min, w_max, ws = _validate_and_sync_pt(
+        employee.role,
+        shifts,
+        pref,
+        w_min,
+        w_max,
+        ws,
+        pref_explicit="preferred_shift" in payload,
+    )
+
     if pref is not None and pref not in shifts:
         raise ValueError(f"preferred_shift '{pref}' not in available_shifts")
 
@@ -228,6 +351,16 @@ def update_employee(db: Session, employee: Employee, data: EmployeeUpdate) -> Em
         employee.nickname = payload["nickname"] or None
     if "tag" in payload:
         employee.tag = payload["tag"] or None
+
+    if legacy_trainee_role:
+        next_is_trainee = False if payload.get("is_trainee") is False else True
+    elif "is_trainee" in payload:
+        next_is_trainee = bool(payload["is_trainee"])
+    else:
+        next_is_trainee = bool(employee.is_trainee)
+    if employee.role == HOUSEKEEPING_ROLE or employee.tag:
+        next_is_trainee = False
+    employee.is_trainee = 1 if next_is_trainee else 0
     next_hire = (payload["hire_date"] or None) if "hire_date" in payload else employee.hire_date
     next_resign = (payload["resign_date"] or None) if "resign_date" in payload else employee.resign_date
     if next_hire and next_resign and next_hire > next_resign:
@@ -249,6 +382,9 @@ def update_employee(db: Session, employee: Employee, data: EmployeeUpdate) -> Em
     employee.available_shifts = _to_json(shifts)
     employee.preferred_shift = pref
     employee.scheduling_mode = mode
+    employee.weekly_work_days_min = w_min
+    employee.weekly_work_days_max = w_max
+    employee.weekday_shifts = _to_weekday_shifts_json(ws)
     employee.updated_at = now_iso()
     db.commit()
     db.refresh(employee)
@@ -309,6 +445,10 @@ def to_out(employee: Employee) -> dict:
         "available_shifts": _from_json(employee.available_shifts),
         "preferred_shift": employee.preferred_shift,
         "scheduling_mode": employee.scheduling_mode,
+        "weekly_work_days_min": employee.weekly_work_days_min,
+        "weekly_work_days_max": employee.weekly_work_days_max,
+        "weekday_shifts": _from_weekday_shifts_json(employee.weekday_shifts),
+        "is_trainee": bool(employee.is_trainee),
         "is_active": employee.is_active,
         "created_at": employee.created_at,
         "updated_at": employee.updated_at,

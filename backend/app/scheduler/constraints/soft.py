@@ -3,6 +3,7 @@ from app.scheduler.constraints.hard import (
     WORK_SHIFTS,
     _is_manual,
     _is_partial_month,
+    _is_pt,
     _rule_enabled,
     build_off_block_counters,
 )
@@ -86,10 +87,11 @@ def add_s5_preferred_shift(model, x, data, fixed):
         p = emp.preferred_shift
         if p is None:
             continue
+        weight = 2 if _is_pt(emp) else 5
         for d in range(data.num_days):
             if (e, d) in fixed:
                 continue
-            terms.append(x[e][d][p] * 5)
+            terms.append(x[e][d][p] * weight)
             stat_vars.append(x[e][d][p])
     return terms, {"s5": stat_vars}
 
@@ -98,7 +100,7 @@ def add_s6_fairness(model, x, data, fixed):
     auto_indices = [
         e
         for e, emp in enumerate(data.employees)
-        if not _is_manual(emp) and not _is_partial_month(data, emp)
+        if not _is_manual(emp) and not _is_partial_month(data, emp) and not _is_pt(emp)
     ]
     if len(auto_indices) <= 1:
         return [], {"s6_max": None, "s6_min": None}
@@ -214,6 +216,22 @@ def add_s10_weekend_staffing(model, x, data, fixed):
     return terms, stat_vars
 
 
+def add_s11_pt_work_minimize(model, x, data, fixed):
+    """S11：PT 少排優先（每排 1 班懲罰 -11）。
+    僅在補人力缺口、避免店長卡班（S8 -15）、或週五六湊 2A2C（+18）時派 PT 上班。
+    """
+    terms = []
+    stat_vars = []
+    for e, emp in enumerate(data.employees):
+        if not _is_pt(emp) or _is_manual(emp):
+            continue
+        for d in range(data.num_days):
+            for s in WORK_SHIFTS:
+                terms.append(x[e][d][s] * (-11))
+                stat_vars.append(x[e][d][s])
+    return terms, {"s11": stat_vars}
+
+
 SOFT_FUNCTIONS = [
     ("S1", add_s1_avoid_5_consecutive),
     ("S2", add_s2_avoid_b_to_a),
@@ -224,6 +242,7 @@ SOFT_FUNCTIONS = [
     ("S8", add_s8_manager_backup_minimize),
     ("S9", add_s9_prefer_off_blocks),
     ("S10", add_s10_weekend_staffing),
+    ("S11", add_s11_pt_work_minimize),
 ]
 
 

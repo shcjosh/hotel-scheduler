@@ -706,8 +706,11 @@ export function SchedulePage() {
               ? ['A1', 'C1', 'D1']
               : group === 'housekeeping'
                 ? ['A']
-                : ['A', 'B', 'C', 'D', 'M']
+                : editingEmp.role === 'pt'
+                  ? ['A', 'B', 'C', 'M']
+                  : ['A', 'B', 'C', 'D', 'M']
           }
+          allowOff={editingEmp.role !== 'pt'}
           leaveTypes={editingEmp.tag ? [] : leaveTypes}
           isPublished={status === 'published'}
           onClose={() => setEditing(null)}

@@ -12,6 +12,10 @@ export interface EmployeePayload {
   available_shifts: string[]
   preferred_shift: string | null
   scheduling_mode: SchedulingMode
+  weekly_work_days_min?: number | null
+  weekly_work_days_max?: number | null
+  weekday_shifts?: Record<string, string[]> | null
+  is_trainee?: boolean
 }
 
 export async function getEmployees(includeInactive = false): Promise<Employee[]> {

@@ -1,3 +1,6 @@
+from app.scheduler.constraints.hard import _is_trainee
+
+
 def day_in(emp_id, day, mapping):
     return day in mapping.get(emp_id, [])
 
@@ -139,11 +142,14 @@ def diagnose_detailed(data):
     causes = []
     idx = data.emp_index()
     auto_emps = [e for e in data.employees if getattr(e, "scheduling_mode", "auto") == "auto"]
-    mentors = [e for e in auto_emps if e.role != "trainee"]
-    a_capable = [e for e in mentors if "A" in e.available_shifts]
-    c_capable = [e for e in mentors if "C" in e.available_shifts]
+    solo_capable = [e for e in auto_emps if not _is_trainee(e)]
+    mentors = [e for e in auto_emps if not _is_trainee(e) and e.role != "pt"]
+    a_capable = [e for e in solo_capable if "A" in e.available_shifts]
+    c_capable = [e for e in solo_capable if "C" in e.available_shifts]
+    mentor_a = [e for e in mentors if "A" in e.available_shifts]
+    mentor_c = [e for e in mentors if "C" in e.available_shifts]
     non_night = auto_emps
-    trainees = [e for e in auto_emps if e.role == "trainee"]
+    trainees = [e for e in auto_emps if _is_trainee(e)]
 
     if len(a_capable) < 1:
         causes.append(_cause("coverage_gap", "critical",
@@ -154,12 +160,16 @@ def diagnose_detailed(data):
             "無可獨立上 C 班的非見習自動排班員工（見習生需有人帶，不能單獨卡 C 班）",
             "新增或勾選可上 C 班的自動排班員工"))
 
-    # H15：見習生需要非見習人員同行；若某天可帶人的 A/C 人力不足，直接指出原因。
-    if trainees and a_capable and c_capable:
+    # H15：見習生需要非見習且非 PT 人員同行；若某天可帶人的 A/C 人力不足，直接指出原因。
+    if trainees and (not mentor_a or not mentor_c):
+        causes.append(_cause("trainee_mentor_gap", "critical",
+            "見習生需要非見習、非 PT 的正職或管理職同行，目前缺少可帶 A 或 C 班的導師人力（H15）",
+            "新增或勾選可上 A/C 班的一般櫃台或管理職"))
+    elif trainees and mentor_a and mentor_c:
         manual_all = getattr(data, "manual_schedule", {})
         manual_mentors = [
             e for e in data.employees
-            if getattr(e, "scheduling_mode", "auto") == "manual" and e.role != "trainee"
+            if getattr(e, "scheduling_mode", "auto") == "manual" and not _is_trainee(e) and e.role != "pt"
         ]
         shortage_days = []
         for d in range(data.num_days):
@@ -174,10 +184,10 @@ def diagnose_detailed(data):
                     <= data.resign_cutoff.get(emp.id, data.num_days)
                 )
 
-            day_a = [e for e in a_capable if available(e)] + [
+            day_a = [e for e in mentor_a if available(e)] + [
                 e for e in manual_mentors if manual_all.get(e.id, {}).get(day) == "A"
             ]
-            day_c = [e for e in c_capable if available(e)] + [
+            day_c = [e for e in mentor_c if available(e)] + [
                 e for e in manual_mentors if manual_all.get(e.id, {}).get(day) == "C"
             ]
             day_mentors = {e.id for e in day_a} | {e.id for e in day_c}
@@ -190,14 +200,19 @@ def diagnose_detailed(data):
                 f"見習同行人力不足（{data.month}/{shown}{more}）：這些日期缺少可帶人的 A 或 C 班非見習人員（H15）",
                 "調整這些日期的休假，或新增可上 A/C 的非見習員工"))
 
-    # capacity: auto work slots per week <= 35 (5/day * 7); each works 5/week
-    max_non_night = 7
-    if len(non_night) > max_non_night:
+    # capacity: auto work slots per week <= 35 (5/day * 7); 正職每週 5 天，PT 計入每週最少上班天數
+    est_slots = sum(
+        (getattr(e, "weekly_work_days_min", None) or 0) if e.role == "pt" else 5
+        for e in auto_emps
+    )
+    if est_slots > 35:
         causes.append(_cause("over_capacity", "critical",
-            f"自動排班員工 {len(non_night)} 人，超過每日上班上限（A2+B1+C2=5/天，每週最多約 {max_non_night} 人可行）",
-            "減少自動排班員工人數或將部分員工切換為手動模式"))
+            f"自動排班每週最低工班需求約 {est_slots} 班，超過每日上班上限（A2+B1+C2=5/天，每週上限 35 班）",
+            "減少自動排班員工人數、調降 PT 每週最少天數，或將部分員工切換為手動模式"))
 
     for emp in auto_emps:
+        if emp.role == "pt":
+            continue
         days = data.designated_off_days.get(emp.id, [])
         if len(days) > 2:
             causes.append(_cause("designated_over_limit", "warning",
@@ -206,13 +221,15 @@ def diagnose_detailed(data):
 
     # H9：跨月週可休天數不足，或指定休假超過上月留下來的應休額度
     for emp in auto_emps:
+        if emp.role == "pt":
+            continue
         cause = _h9_cross_month_off(data, emp)
         if cause:
             causes.append(cause)
 
     # H3 weekend-off conflict: too many weekday leaves force weekend rest
     for emp in auto_emps:
-        if _is_partial_month(data, emp):
+        if emp.role == "pt" or _is_partial_month(data, emp):
             continue
         mandatory = _mandatory_weekend_off(data, emp.id)
         if mandatory > 2:
@@ -222,7 +239,7 @@ def diagnose_detailed(data):
 
     # H2 weekly-off shortage: special leave covering a whole week leaves no OFF
     for emp in auto_emps:
-        if _is_partial_month(data, emp):
+        if emp.role == "pt" or _is_partial_month(data, emp):
             continue
         for issue in _weekly_off_shortage(data, emp.id):
             days = issue["days"]
@@ -243,7 +260,7 @@ def diagnose_detailed(data):
         manual_c = any(
             e.id != emp_id
             and getattr(e, "scheduling_mode", "auto") == "manual"
-            and e.role != "trainee"
+            and not _is_trainee(e)
             and manual_all.get(e.id, {}).get(day) == "C"
             for e in data.employees
         )
@@ -251,7 +268,7 @@ def diagnose_detailed(data):
             continue
         candidates = [
             e for e in auto_emps
-            if e.id != emp_id and "C" in e.available_shifts and e.role != "trainee"
+            if e.id != emp_id and "C" in e.available_shifts and not _is_trainee(e)
         ]
         fixed = [e.name for e in candidates if day in data.special_leaves.get(e.id, []) or day in data.designated_off_days.get(e.id, [])]
         if len(candidates) - len(fixed) < 1:
@@ -323,6 +340,7 @@ def diagnose_detailed(data):
             "night_count": len([e for e in data.employees if e.role == "night"]),
             "cd_backup_count": len([e for e in data.employees if e.role == "cd_backup"]),
             "trainee_count": len(trainees),
+            "pt_count": len([e for e in data.employees if e.role == "pt"]),
         },
     }
 

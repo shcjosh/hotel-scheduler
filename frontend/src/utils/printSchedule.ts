@@ -36,17 +36,20 @@ function printName(employee: Employee | undefined, fallback: string): string {
 function roleTag(employee: Employee | undefined): string {
   if (!employee) return ''
   if (employee.tag) return employee.tag
+  const isTrainee = Boolean(employee.is_trainee || employee.role === 'trainee')
   switch (employee.role) {
     case 'manager':
-      return '店長'
+      return isTrainee ? '店長見習' : '店長'
     case 'night':
-      return '大夜'
+      return isTrainee ? '大夜見習' : '大夜'
     case 'cd_backup':
-      return 'C+D'
+      return isTrainee ? 'C+D見習' : 'C+D'
     case 'trainee':
       return '見習'
+    case 'pt':
+      return isTrainee ? 'PT見習' : 'PT'
     default:
-      return ''
+      return isTrainee ? '見習' : ''
   }
 }
 
@@ -283,7 +286,7 @@ export function buildPrintStats(
         const shift = scheduleRow[d] ?? ''
         if (STATS_WORK_SHIFTS.has(shift)) {
           workDays += 1
-        } else if (shift === 'OFF') {
+        } else if (shift === 'OFF' && employee?.role !== 'pt') {
           offDays += 1
         } else if (shift === 'SPECIAL') {
           const code = details[String(d + 1)] ?? 'SPECIAL'
@@ -377,10 +380,12 @@ function renderGroupRows(
         let extraClass = ''
         let offOrder: number | null = null
 
-        if (shift === 'OFF') {
+        if (shift === 'OFF' && employee?.role !== 'pt') {
           const iso = isoDate(col.year, col.month, col.day)
           offOrder = offIndex?.get(iso) ?? 0
           extraClass = offOrder === 0 ? ' off-first' : ' off-second'
+        } else if (shift === 'OFF') {
+          text = ''
         } else if (isManager && (shift === 'M' || shift === 'EMPTY' || !shift)) {
           // 主管班＝M（09:00-17:00）；依選項留白或顯示 M。
           text = managerBlank ? '' : 'M'

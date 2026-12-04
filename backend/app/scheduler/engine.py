@@ -229,6 +229,8 @@ def solve_adjust(
             if (i, d) in fixed or not data.is_employed_on(emp.id, d + 1):
                 continue
             cur = row[d] if d < len(row) else None
+            if cur == "EMPTY":
+                cur = "OFF"
             if cur in ALL_SHIFTS:
                 model.Add(x[i][d][cur] == 1)
 
@@ -250,6 +252,8 @@ def solve_adjust(
                 if (i, d) in fixed:
                     continue
                 cur = row[d] if d < len(row) else None
+                if cur == "EMPTY":
+                    cur = "OFF"
                 if cur not in ALL_SHIFTS:
                     continue
                 diff = 1 - x[i][d][cur]
@@ -298,6 +302,7 @@ def _extract_soft_stats(solver, trackers) -> dict:
         "s10_frisat_m_count": total("s10_frisat_m"),
         "s10_weekday_abc_count": total("s10_weekday_abc"),
         "s10_weekday_avoid_4p_count": total("s10_weekday_avoid_4p"),
+        "s11_pt_work_count": total("s11"),
     }
     if trackers.get("s6_max") is not None:
         stats["s6_work_days_spread"] = int(

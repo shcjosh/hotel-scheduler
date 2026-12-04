@@ -22,10 +22,11 @@ const SOFT_LABELS: Record<string, string> = {
   s10_weekday_abc_count: 'S10 平日ABC',
   s10_weekday_avoid_4p_count: 'S10 平日4人',
   s10_frisat_m_count: 'S10 五六M',
+  s11_pt_work_count: 'S11 PT 上班班數',
 }
 
 function empStats(row: string[]) {
-  const counts: Record<string, number> = { A: 0, B: 0, C: 0, D: 0, OFF: 0, SPECIAL: 0 }
+  const counts: Record<string, number> = { A: 0, B: 0, C: 0, D: 0, M: 0, OFF: 0, SPECIAL: 0 }
   for (const s of row) counts[s] = (counts[s] ?? 0) + 1
   return counts
 }
@@ -52,6 +53,7 @@ function SolveSuccess({ result, employees }: { result: SolveResponse; employees:
   const navigate = useNavigate()
   const schedule = result.schedule!
   const names = nameMap(employees)
+  const roleByName = new Map(employees.map((e) => [e.name, e.role]))
   return (
     <div className="space-y-4 rounded-lg border border-green-200 bg-green-50 p-4">
       <div className="flex items-center gap-2 font-semibold text-green-700">
@@ -97,7 +99,8 @@ function SolveSuccess({ result, employees }: { result: SolveResponse; employees:
           <tbody>
             {Object.entries(schedule).map(([name, row]) => {
               const c = empStats(row)
-              const work = c.A + c.B + c.C + c.D
+              const work = c.A + c.B + c.C + c.D + c.M
+              const isPt = roleByName.get(name) === 'pt'
               return (
                 <tr key={name} className="border-t border-gray-100">
                   <td className="px-3 py-1.5 font-medium text-gray-800">
@@ -107,7 +110,7 @@ function SolveSuccess({ result, employees }: { result: SolveResponse; employees:
                   <td className="px-3 py-1.5 text-right">{c.B}</td>
                   <td className="px-3 py-1.5 text-right">{c.C}</td>
                   <td className="px-3 py-1.5 text-right">{c.D}</td>
-                  <td className="px-3 py-1.5 text-right">{c.OFF}</td>
+                  <td className="px-3 py-1.5 text-right">{isPt ? '—' : c.OFF}</td>
                   <td className="px-3 py-1.5 text-right">{c.SPECIAL}</td>
                   <td className="px-3 py-1.5 text-right font-semibold">{work}</td>
                 </tr>

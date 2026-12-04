@@ -3,6 +3,9 @@ from app.scheduler.constraints.hard import (
     COVERAGE_BACKUP_SHIFTS,
     REST_SHIFTS,
     WORK_SHIFTS,
+    _is_pt,
+    _is_trainee,
+    pt_allowed_shifts_on,
 )
 from app.scheduler.off_count import count_off_blocks
 
@@ -38,8 +41,8 @@ def _exempt_manual(data, emp):
 
 
 def _mentor_eligible(emp):
-    """可帶見習生的非見習人員（含本館手動人員如 PT，不含見習生）。"""
-    return emp.role != "trainee"
+    """可帶見習生的非見習人員（不含見習生與 PT）。"""
+    return not _is_trainee(emp) and emp.role != "pt"
 
 
 def _partial_month(data, emp):
@@ -95,7 +98,7 @@ def validate(data, schedule):
 
     # H15 見習同行：A/C 同班需有非見習；B 需 A、C 都有非見習（B 時段與 A/C 重疊）。
     for emp in data.employees:
-        if emp.role != "trainee" or _exempt_manual(data, emp):
+        if not _is_trainee(emp) or _exempt_manual(data, emp):
             continue
         for d in range(data.num_days):
             if not _is_employed_on(data, emp, d + 1):
@@ -138,7 +141,7 @@ def validate(data, schedule):
 
     for w_i, w in enumerate(data.weeks):
         for emp in data.employees:
-            if _ignored_night(data, emp) or _exempt_manual(data, emp) or _partial_month(data, emp):
+            if _ignored_night(data, emp) or _exempt_manual(data, emp) or _partial_month(data, emp) or _is_pt(emp):
                 continue
             curr_off = sum(1 for d in w if _shift_at(schedule, emp.id, d) == "OFF")
             if w_i == 0:
@@ -172,7 +175,7 @@ def validate(data, schedule):
                     violations.append(_v("H2", emp, None, f"不完整週休 {curr_off} 天（應 <=2）"))
 
     for emp in data.employees:
-        if _ignored_night(data, emp) or _exempt_manual(data, emp) or _partial_month(data, emp):
+        if _ignored_night(data, emp) or _exempt_manual(data, emp) or _partial_month(data, emp) or _is_pt(emp):
             continue
         sat_off = sum(1 for d in data.saturdays if _shift_at(schedule, emp.id, d) == "OFF")
         sun_off = sum(1 for d in data.sundays if _shift_at(schedule, emp.id, d) == "OFF")
@@ -194,6 +197,8 @@ def validate(data, schedule):
             for off in range(start, start + 6):
                 if off < 0:
                     s = prev[-(-off)] if prev and -off <= len(prev) else None
+                    if s is None and _is_pt(emp) and prev is not None:
+                        s = "OFF"
                     if s is None:
                         ok = False
                         break
@@ -273,13 +278,94 @@ def validate(data, schedule):
             violations.append(_v("H11", None, day, f"{day} 號備援日無人遞補 C 班"))
 
     for emp in data.employees:
-        if _ignored_night(data, emp) or _exempt_manual(data, emp) or _partial_month(data, emp):
+        if _ignored_night(data, emp) or _exempt_manual(data, emp) or _partial_month(data, emp) or _is_pt(emp):
             continue
         shifts = schedule.get(emp.id, [])
         row = [shifts[d] if d < len(shifts) else None for d in range(data.num_days)]
         runs, _ = count_off_blocks(row)
         if runs < 1 or runs > 2:
             violations.append(_v("H12", emp, None, f"連休 {runs} 次（應為 1~2 次）"))
+
+    # H7 (PT 禁排 D 班) & H16 (PT 每週上班天數限制)
+    weekday_day1 = data.dates[0].weekday()
+    for emp in data.employees:
+        if not _is_pt(emp) or _exempt_manual(data, emp):
+            continue
+        for d in range(data.num_days):
+            if _is_employed_on(data, emp, d + 1) and _shift_at(schedule, emp.id, d) == "D":
+                violations.append(_v("H7", emp, d + 1, "PT 人員不可排 D 班"))
+
+        min_d = getattr(emp, "weekly_work_days_min", None)
+        max_d = getattr(emp, "weekly_work_days_max", None)
+        if min_d is None and max_d is None:
+            continue
+
+        designated = set(data.designated_off_days.get(emp.id, []))
+        special = set(data.special_leaves.get(emp.id, []))
+        partial_month = _partial_month(data, emp)
+        prev = prev_cache[emp.id]
+
+        for w_i, w in enumerate(data.weeks):
+            curr_work = sum(1 for d in w if _is_work(_shift_at(schedule, emp.id, d)))
+            possible_curr = sum(
+                1
+                for d in w
+                if _is_employed_on(data, emp, d + 1)
+                and (d + 1) not in designated
+                and (d + 1) not in special
+                and len(pt_allowed_shifts_on(emp, data.dates[d].weekday())) > 0
+            )
+            if w_i == 0 and weekday_day1 > 0:
+                has_prev = prev is not None
+                prev_work = (
+                    sum(
+                        1
+                        for j in range(1, min(weekday_day1, 6) + 1)
+                        if (prev[-j] if j <= len(prev) else None) in WORK_SHIFTS
+                    )
+                    if has_prev
+                    else 0
+                )
+                cap = (
+                    max(0, max_d - prev_work)
+                    if (max_d is not None and has_prev)
+                    else max_d
+                )
+                if cap is not None and curr_work > cap:
+                    total_w = prev_work + curr_work if has_prev else curr_work
+                    violations.append(_v("H16", emp, None, f"跨月週上班 {total_w} 天（PT 最多 {max_d} 天）"))
+                if min_d is not None and not partial_month and has_prev:
+                    need = max(0, min_d - prev_work)
+                    eff_min = min(need, possible_curr)
+                    if cap is not None:
+                        eff_min = min(eff_min, cap)
+                    if curr_work < eff_min:
+                        violations.append(_v("H16", emp, None, f"跨月週上班 {prev_work + curr_work} 天（PT 最少應 {min_d} 天）"))
+            elif len(w) == 7:
+                if max_d is not None and curr_work > max_d:
+                    violations.append(_v("H16", emp, None, f"第 {w_i+1} 週上班 {curr_work} 天（PT 最多 {max_d} 天）"))
+                if min_d is not None and not partial_month:
+                    eff_min = min(min_d, possible_curr)
+                    if max_d is not None:
+                        eff_min = min(eff_min, max_d)
+                    if curr_work < eff_min:
+                        violations.append(_v("H16", emp, None, f"第 {w_i+1} 週上班 {curr_work} 天（PT 最少應 {min_d} 天）"))
+            else:
+                if max_d is not None and curr_work > max_d:
+                    violations.append(_v("H16", emp, None, f"第 {w_i+1} 週上班 {curr_work} 天（PT 最多 {max_d} 天）"))
+                if min_d is not None and not partial_month:
+                    last_wd = data.dates[w[-1]].weekday()
+                    future_possible = sum(
+                        1
+                        for wd in range(last_wd + 1, 7)
+                        if len(pt_allowed_shifts_on(emp, wd)) > 0
+                    )
+                    need_now = max(0, min_d - future_possible)
+                    eff_min = min(need_now, possible_curr)
+                    if max_d is not None:
+                        eff_min = min(eff_min, max_d)
+                    if curr_work < eff_min:
+                        violations.append(_v("H16", emp, None, f"第 {w_i+1} 週上班 {curr_work} 天（PT 最少應 {min_d} 天）"))
 
     for emp in data.employees:
         if emp.role != "night":
@@ -327,11 +413,19 @@ def validate_soft(data, schedule):
 
         # H7: 手動排了不在可用班次的班 → 顯示為警告（可略過）
         avail = set(emp.available_shifts)
+        is_pt = _is_pt(emp)
         for d in range(data.num_days):
             if not _is_employed_on(data, emp, d + 1):
                 continue
             s = _shift_at(schedule, emp.id, d)
             if s is None or s in ("OFF", "SPECIAL"):
+                continue
+            if is_pt:
+                if s == "D":
+                    continue
+                day_avail = pt_allowed_shifts_on(emp, data.dates[d].weekday())
+                if s not in day_avail:
+                    warnings.append(_v("H7", emp, d + 1, f"排 {s} 不在該星期可上班班次（可略過）"))
                 continue
             if s == "D" and data.d_backup_assignments.get(d + 1) == emp.id:
                 continue
@@ -382,7 +476,7 @@ def validate_soft(data, schedule):
 
     # S9: 連休 2 次優先 — 僅 1 次連休者（建議 2 次）
     for emp in data.employees:
-        if _ignored_night(data, emp) or _exempt_manual(data, emp) or _partial_month(data, emp):
+        if _ignored_night(data, emp) or _exempt_manual(data, emp) or _partial_month(data, emp) or _is_pt(emp):
             continue
         shifts = schedule.get(emp.id, [])
         row = [shifts[d] if d < len(shifts) else None for d in range(data.num_days)]
@@ -432,7 +526,7 @@ def count_preferred_unsatisfied(data, schedule) -> int:
 def compute_fairness_spread(data, schedule) -> int:
     totals = []
     for emp in data.employees:
-        if _ignored_night(data, emp) or _exempt_manual(data, emp) or _partial_month(data, emp):
+        if _ignored_night(data, emp) or _exempt_manual(data, emp) or _partial_month(data, emp) or _is_pt(emp):
             continue
         shifts = schedule.get(emp.id, [])
         totals.append(
@@ -454,8 +548,10 @@ RULE_DESCRIPTIONS = {
     "H10": "一天一班", "H11": "D 班備援邏輯", "H12": "連休 1~2 次",
     "H13": "手動排班固定", "H14": "一天最多一個支援請求",
     "H15": "見習同行（見習生不能單獨卡班）",
+    "H16": "PT 每週上班天數限制",
     "S1": "避免連續 5 天上班", "S2": "B→A 盡量避免", "S3": "C→B 盡量避免",
     "S5": "偏好班次", "S6": "公平分配",
     "S7": "D 班備援最小化（已併入 H7）", "S8": "管理職備援最小化",
     "S9": "連休 2 次優先", "S10": "五六2A2C/ABC＋平日ABC、避免4人",
+    "S11": "PT 少排優先",
 }

@@ -15,6 +15,9 @@ from app.schemas.schedule import ScheduleEntryCreate, ScheduleEntryUpdate
 from app.scheduler.off_count import count_off_blocks
 from app.services.employee_service import (
     HOUSEKEEPING_ROLE,
+    PT_ROLE,
+    _from_json,
+    _from_weekday_shifts_json,
     employment_window_error,
     group_clause,
     is_schedulable_on,
@@ -22,6 +25,7 @@ from app.services.employee_service import (
 )
 
 import calendar
+from datetime import date
 import json
 
 VALID_CELL_SHIFTS = {"A", "B", "C", "D", "M", "OFF", "SPECIAL", "A1", "C1", "D1", "EMPTY"}
@@ -269,6 +273,9 @@ def upsert_cell(
         # 不做任何規則檢測。
         if shift not in ("A", "OFF", "SPECIAL", "EMPTY"):
             raise ValueError("房務人員只能排 A、假別或休")
+    elif emp.role == PT_ROLE:
+        if shift in ("D", "OFF"):
+            raise ValueError("PT 人員不可排 D 班或休假（沒上班請留空）")
     # v1.4.0：所有本館櫃台人員（含一般/管理職/見習/大夜）於畫筆與點格編輯皆可排 A/B/C/D/M/OFF/假別/空
 
     from app.services import status_service
@@ -410,6 +417,9 @@ def validate_cell(
         )
     }
     shifts = [entries.get(d, (None, None))[0] for d in range(1, num_days + 1)]
+    is_pt = emp.role == PT_ROLE
+    if is_pt:
+        shifts = ["OFF" if (s is None or s == "EMPTY") else s for s in shifts]
     link = db.scalars(
         select(PreviousMonthLink).where(
             PreviousMonthLink.employee_id == emp_id,
@@ -421,9 +431,12 @@ def validate_cell(
         [link.day_5_shift, link.day_4_shift, link.day_3_shift, link.day_2_shift, link.day_1_shift]
         if link else [None] * 5
     )
+    if is_pt and link:
+        prev_shifts = ["OFF" if s is None else s for s in prev_shifts]
 
-    shifts[day - 1] = new_shift
-    avail = set(json.loads(emp.available_shifts)) if emp.available_shifts else set()
+    shifts[day - 1] = "OFF" if (is_pt and new_shift == "EMPTY") else new_shift
+    avail = set(_from_json(emp.available_shifts))
+    pt_weekday_ws = _from_weekday_shifts_json(emp.weekday_shifts) if is_pt else None
     idx = day - 1
     prev_shift = shifts[idx - 1] if day > 1 else prev_shifts[-1]
     next_shift = shifts[idx + 1] if day < num_days else None
@@ -437,8 +450,20 @@ def validate_cell(
     def w(rule, msg):
         warnings.append({"rule": rule, "severity": "soft", "message": msg})
 
+    if is_pt and new_shift == "D":
+        v("H7", "PT 人員不可排 D 班")
+
     # H7：手動排了未勾選的班別 → 顯示為軟性警告（可略過、不擋存檔）
-    if new_shift in WORK_SHIFTS_SET and new_shift not in avail:
+    if is_pt:
+        wd = date(year, month, day).weekday()
+        day_avail = (
+            set(pt_weekday_ws.get(str(wd), [])) - {"D"}
+            if pt_weekday_ws is not None
+            else (avail - {"D"})
+        )
+        if new_shift in WORK_SHIFTS_SET and new_shift != "D" and new_shift not in day_avail:
+            w("H7", f"{new_shift} 不在 {emp.name} 該星期的可上班班次（可略過）")
+    elif new_shift in WORK_SHIFTS_SET and new_shift not in avail:
         w("H7", f"{new_shift} 不在 {emp.name} 的可上班班次（可略過）")
 
     # H1 每日上限 + H15 見習同行：需要同日所有櫃台員工的班別。
@@ -466,7 +491,8 @@ def validate_cell(
         if not is_schedulable_on(other, year, month, day):
             continue
         other_shift = day_shifts.get(other.id)
-        is_mentor = other.id != emp_id and other.role != "trainee"
+        other_is_trainee = bool(other.is_trainee) or other.role == "trainee"
+        is_mentor = other.id != emp_id and not other_is_trainee and other.role != PT_ROLE
         if other_shift == "A":
             a_total += 1
             if is_mentor:
@@ -489,7 +515,7 @@ def validate_cell(
     if d_total > 1:
         v("H1", f"{month}/{day} D 班超過 1 人")
 
-    if emp.role == "trainee":
+    if bool(emp.is_trainee) or emp.role == "trainee":
         if new_shift == "A" and mentor_a < 1:
             v("H15", "A 班見習生需要同班非見習人員")
         elif new_shift == "C" and mentor_c < 1:
@@ -547,10 +573,38 @@ def validate_cell(
                 v("H4", f"連續 6 天上班（含跨月）含 {month}/{day}")
                 break
 
-        # H12: recompute 連休 blocks
-        runs, _ = count_off_blocks(shifts)
-        if runs != 2:
-            v("H12", f"連休 {runs} 次（應為 2）")
+        if not is_pt:
+            # H12: recompute 連休 blocks
+            runs, _ = count_off_blocks(shifts)
+            if runs != 2:
+                v("H12", f"連休 {runs} 次（應為 2）")
+        else:
+            min_d = emp.weekly_work_days_min
+            max_d = emp.weekly_work_days_max
+            if min_d is not None or max_d is not None:
+                wd = date(year, month, day).weekday()
+                w_start = day - wd
+                w_end = day + (6 - wd)
+                w_days = [d_num for d_num in range(max(1, w_start), min(num_days, w_end) + 1)]
+                curr_work = sum(1 for d_num in w_days if shifts[d_num - 1] in WORK_SHIFTS_SET)
+                prev6 = (
+                    [
+                        link.day_6_shift, link.day_5_shift, link.day_4_shift,
+                        link.day_3_shift, link.day_2_shift, link.day_1_shift,
+                    ]
+                    if link else None
+                )
+                crosses_prev = w_start < 1
+                prev_work = 0
+                if crosses_prev and prev6 is not None:
+                    prev_needed = 1 - w_start
+                    prev_work = sum(1 for j in range(1, prev_needed + 1) if prev6[-j] in WORK_SHIFTS_SET)
+                total_work = prev_work + curr_work
+                if max_d is not None and total_work > max_d:
+                    v("H16", f"該週上班 {total_work} 天（PT 最多 {max_d} 天）")
+                is_full_week = (w_start >= 1 and w_end <= num_days) or (crosses_prev and prev6 is not None)
+                if min_d is not None and is_full_week and total_work < min_d:
+                    v("H16", f"該週上班 {total_work} 天（PT 最少應 {min_d} 天）")
 
     if disabled_night:
         violations = [x for x in violations if x["rule"] not in disabled_night]
@@ -570,7 +624,11 @@ def get_validation_report(db: Session, year: int, month: int) -> dict:
             by_emp[e.employee_id][e.day] = e.shift
     schedule = {
         emp.id: [
-            by_emp[emp.id].get(d) if data.is_employed_on(emp.id, d) else None
+            (
+                (by_emp[emp.id].get(d, "OFF") if emp.role == PT_ROLE else by_emp[emp.id].get(d))
+                if data.is_employed_on(emp.id, d)
+                else None
+            )
             for d in range(1, num_days + 1)
         ]
         for emp in data.employees

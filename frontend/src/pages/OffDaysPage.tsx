@@ -42,6 +42,7 @@ import { AnnualLeavePanel } from '../components/off-days/AnnualLeavePanel'
 import { useToast } from '../hooks/useToast'
 import { useIsMobile } from '../hooks/useIsMobile'
 import { cn } from '../utils/cn'
+import { ROLE_LABELS } from '../utils/roles'
 import type { LeaveType, SolveResponse } from '../types'
 
 type Mode = 'designated' | 'leave'
@@ -239,7 +240,7 @@ export function OffDaysPage() {
             ? '手機版唯讀：可檢視休假與班表；修改休假或排班請使用桌機'
             : '點月曆指定休假或請假，完成後按「開始排班」；求解參數與假別管理在排班規則頁'
         }
-        meta={empSummary && <ConsecutiveOffCounter count={empSummary.consecutive_off_count} />}
+        meta={empSummary && selectedEmp?.role !== 'pt' && <ConsecutiveOffCounter count={empSummary.consecutive_off_count} />}
         actions={
           <>
             <Link to="/settings?tab=solve">
@@ -397,19 +398,29 @@ export function OffDaysPage() {
                           {employee.resign_date && <Badge tone="neutral">離職</Badge>}
                         </span>
                         <span className="mt-0.5 flex flex-wrap items-center gap-1 text-[11px] text-slate-500">
-                          <span>指定休 {stats?.designated_count ?? 0}/2</span>
-                          <span className="text-slate-300">·</span>
-                          <span>請假 {stats?.total_leave_days ?? 0}</span>
-                          <span className="text-slate-300">·</span>
-                          <span
-                            className={cn(
-                              (stats?.consecutive_off_count ?? 0) === 2
-                                ? 'text-emerald-600'
-                                : 'text-amber-600',
-                            )}
-                          >
-                            連休 {stats?.consecutive_off_count ?? 0}/2
-                          </span>
+                          {employee.role === 'pt' ? (
+                            <>
+                              <span>不來日 {stats?.designated_count ?? 0} 天</span>
+                              <span className="text-slate-300">·</span>
+                              <span>請假 {stats?.total_leave_days ?? 0}</span>
+                            </>
+                          ) : (
+                            <>
+                              <span>指定休 {stats?.designated_count ?? 0}/2</span>
+                              <span className="text-slate-300">·</span>
+                              <span>請假 {stats?.total_leave_days ?? 0}</span>
+                              <span className="text-slate-300">·</span>
+                              <span
+                                className={cn(
+                                  (stats?.consecutive_off_count ?? 0) === 2
+                                    ? 'text-emerald-600'
+                                    : 'text-amber-600',
+                                )}
+                              >
+                                連休 {stats?.consecutive_off_count ?? 0}/2
+                              </span>
+                            </>
+                          )}
                         </span>
                       </span>
                     </button>
@@ -442,7 +453,7 @@ export function OffDaysPage() {
                 <span className="inline-flex h-4 w-6 items-center justify-center rounded bg-red-200 text-[10px] font-semibold text-red-800">
                   休
                 </span>
-                指定休假（每月最多 2 天）
+                指定休假（正職每月最多 2 天；PT 不限天數）
               </span>
               <span className="flex items-center gap-1.5">
                 <CalendarDays className="h-3.5 w-3.5" />
@@ -495,17 +506,14 @@ export function OffDaysPage() {
                       <tr key={employee.id} className="border-t border-slate-100 hover:bg-brand-50/40">
                         <td className="px-3 py-2 font-medium text-slate-800">{displayName(employee)}</td>
                         <td className="px-3 py-2 text-slate-600">
-                          {employee.role === 'night'
-                            ? '大夜專職'
-                            : employee.role === 'manager'
-                              ? '管理職'
-                              : employee.role === 'cd_backup'
-                                ? 'C+D 備援（舊）'
-                                : employee.role === 'trainee'
-                                  ? '見習生'
-                                  : '一般櫃台'}
+                          {ROLE_LABELS[employee.role] ?? employee.role}
+                          {(employee.is_trainee || employee.role === 'trainee') && '（見習）'}
                         </td>
-                        <td className="px-3 py-2 text-right">{stats?.designated_count ?? 0} / 2</td>
+                        <td className="px-3 py-2 text-right">
+                          {employee.role === 'pt'
+                            ? `${stats?.designated_count ?? 0} 天`
+                            : `${stats?.designated_count ?? 0} / 2`}
+                        </td>
                         <td className="px-3 py-2 text-right">{stats?.total_leave_days ?? 0}</td>
                         {leaveTypes
                           .filter((leaveTypeItem) => leaveTypeItem.code !== 'SPECIAL')
@@ -517,12 +525,14 @@ export function OffDaysPage() {
                         <td
                           className={cn(
                             'px-3 py-2 text-right',
-                            (stats?.consecutive_off_count ?? 0) === 2
-                              ? 'text-emerald-700'
-                              : 'text-amber-600',
+                            employee.role === 'pt'
+                              ? 'text-slate-400'
+                              : (stats?.consecutive_off_count ?? 0) === 2
+                                ? 'text-emerald-700'
+                                : 'text-amber-600',
                           )}
                         >
-                          {stats?.consecutive_off_count ?? 0} / 2
+                          {employee.role === 'pt' ? '—' : `${stats?.consecutive_off_count ?? 0} / 2`}
                         </td>
                       </tr>
                     )

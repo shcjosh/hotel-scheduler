@@ -5,6 +5,29 @@ import { displayName } from '../../utils/employee'
 import { cn } from '../../utils/cn'
 import type { Employee } from '../../types'
 
+const SHORT_WEEKDAYS = ['一', '二', '三', '四', '五', '六', '日']
+
+function formatPtSummary(emp: Employee): string | null {
+  if (emp.role !== 'pt') return null
+  const parts: string[] = []
+  const min = emp.weekly_work_days_min
+  const max = emp.weekly_work_days_max
+  if (min != null && max != null) {
+    parts.push(min === max ? `每週 ${min} 天` : `每週 ${min}~${max} 天`)
+  } else if (min != null) {
+    parts.push(`每週 ≥${min} 天`)
+  } else if (max != null) {
+    parts.push(`每週 ≤${max} 天`)
+  }
+  if (emp.weekday_shifts) {
+    const days = SHORT_WEEKDAYS.filter((_, idx) => (emp.weekday_shifts?.[String(idx)]?.length ?? 0) > 0)
+    if (days.length > 0 && days.length < 7) {
+      parts.push(days.join(''))
+    }
+  }
+  return parts.length > 0 ? parts.join(' · ') : null
+}
+
 interface EmployeeListProps {
   employees: Employee[]
   onEdit: (emp: Employee) => void
@@ -97,7 +120,20 @@ export function EmployeeList({ employees, onEdit, onDelete, onResign, onMoveUp, 
                 )}
               </td>
               <td className="px-4 py-2 text-gray-600">
-                {ROLE_LABELS[emp.role]}
+                <div className="flex items-center gap-1.5">
+                  <span>{ROLE_LABELS[emp.role]}</span>
+                  {(emp.is_trainee || emp.role === 'trainee') && (
+                    <span className="rounded bg-sky-100 px-1.5 py-0.5 text-[10px] font-semibold text-sky-700">
+                      見習
+                    </span>
+                  )}
+                </div>
+                {(() => {
+                  const ptSummary = formatPtSummary(emp)
+                  return ptSummary ? (
+                    <div className="text-[11px] text-slate-400">{ptSummary}</div>
+                  ) : null
+                })()}
               </td>
               <td className="px-4 py-2">
                 <div className="flex gap-1">

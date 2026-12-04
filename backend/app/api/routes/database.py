@@ -21,7 +21,7 @@ from sqlalchemy.orm import Session
 
 from app.api.deps import get_db
 from app.config import DATA_DIR, DB_PATH
-from app.database.connection import engine
+from app.database.connection import engine, init_db
 from app.database.models import Employee, ScheduleEntry, ScheduleSnapshot
 from app.version import __version__
 
@@ -150,6 +150,8 @@ async def import_database(request: Request):
         # 暫存檔預設 600，換入後補 644，避免之後非 root 讀取（備份/FileBrowser）踩到
         DB_PATH.chmod(0o644)
         engine.dispose()
+        # 舊版匯入的 DB 可能缺少新欄位或新表，換檔後立即跑 migration 補齊 schema
+        init_db()
     finally:
         Path(tmp.name).unlink(missing_ok=True)
     return {"backup": backup.name if backup else None, "imported": summary}

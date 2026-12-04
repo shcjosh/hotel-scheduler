@@ -143,6 +143,7 @@ def get_month_stats(db: Session, year: int, month: int) -> dict:
             "employee_name": emp.name,
             "nickname": emp.nickname,
             "role": emp.role,
+            "is_trainee": bool(emp.is_trainee) or emp.role == "trainee",
             "shift_counts": counts,
             "total_work_days": work_days,
             "total_off_days": counts["OFF"],

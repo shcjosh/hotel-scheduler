@@ -3,12 +3,45 @@ import { Drawer } from '../ui/drawer'
 import { Field, controlClassName } from '../ui/field'
 import { Button } from '../ui/button'
 import { getShiftStyle } from '../../utils/shift'
-import { ROLE_DEFAULTS, ROLE_LABELS, SELECTABLE_ROLES, ALL_SHIFTS } from '../../utils/roles'
+import { ROLE_DEFAULTS, ROLE_LABELS, SELECTABLE_ROLES, ALL_SHIFTS, PT_SHIFTS } from '../../utils/roles'
 import { getRuleOverrides, type NightRuleState } from '../../api/night'
 import { useUIStore } from '../../stores/uiStore'
 import { cn } from '../../utils/cn'
 import type { Employee, EmployeeRole, SchedulingMode } from '../../types'
 import type { EmployeePayload } from '../../api/employees'
+
+const WEEKDAY_ROWS: { key: string; label: string }[] = [
+  { key: '0', label: '週一' },
+  { key: '1', label: '週二' },
+  { key: '2', label: '週三' },
+  { key: '3', label: '週四' },
+  { key: '4', label: '週五' },
+  { key: '5', label: '週六' },
+  { key: '6', label: '週日' },
+]
+
+function defaultWeekdayShifts(baseShifts: string[]): Record<string, string[]> {
+  const clean = PT_SHIFTS.filter((s) => baseShifts.includes(s))
+  const fallback = clean.length > 0 ? clean : ['A', 'B', 'C']
+  return Object.fromEntries(WEEKDAY_ROWS.map((w) => [w.key, [...fallback]]))
+}
+
+function normalizeWeekdayShifts(
+  ws: Record<string, string[]> | null | undefined,
+  fallbackShifts: string[],
+): Record<string, string[]> {
+  if (!ws) return defaultWeekdayShifts(fallbackShifts)
+  return Object.fromEntries(
+    WEEKDAY_ROWS.map((w) => [
+      w.key,
+      PT_SHIFTS.filter((s) => (ws[w.key] ?? []).includes(s)),
+    ]),
+  )
+}
+
+function unionWeekdayShifts(ws: Record<string, string[]>): string[] {
+  return PT_SHIFTS.filter((s) => WEEKDAY_ROWS.some((w) => (ws[w.key] ?? []).includes(s)))
+}
 
 const DEFAULT_NIGHT_RULES: NightRuleState = {
   H2: false, H3: false, H4: false, H12: false, ignore_all: true,
@@ -39,21 +72,32 @@ export function EmployeeForm({ open, employee, onClose, onSubmit }: EmployeeForm
   const [mode, setMode] = useState<SchedulingMode>('auto')
   const [resignDate, setResignDate] = useState('')
   const [hireDate, setHireDate] = useState('')
+  const [isTrainee, setIsTrainee] = useState(false)
+  const [weeklyMin, setWeeklyMin] = useState('')
+  const [weeklyMax, setWeeklyMax] = useState('')
+  const [weekdayShifts, setWeekdayShifts] = useState<Record<string, string[]>>(() =>
+    defaultWeekdayShifts(['A', 'B', 'C']),
+  )
   const [nightRules, setNightRules] = useState<NightRuleState | null>(null)
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState<string | null>(null)
 
   useEffect(() => {
     if (employee) {
+      const legacyTrainee = employee.role === 'trainee'
       setName(employee.name)
       setNickname(employee.nickname ?? '')
       setTag(employee.tag ?? '')
-      setRole(employee.role)
+      setRole(legacyTrainee ? 'general' : employee.role)
       setShifts(employee.available_shifts)
       setPreferred(employee.preferred_shift)
       setMode(employee.scheduling_mode)
       setResignDate(employee.resign_date ?? '')
       setHireDate(employee.hire_date ?? '')
+      setIsTrainee(Boolean(employee.is_trainee) || legacyTrainee)
+      setWeeklyMin(employee.weekly_work_days_min != null ? String(employee.weekly_work_days_min) : '')
+      setWeeklyMax(employee.weekly_work_days_max != null ? String(employee.weekly_work_days_max) : '')
+      setWeekdayShifts(normalizeWeekdayShifts(employee.weekday_shifts, employee.available_shifts))
     } else {
       setName('')
       setNickname('')
@@ -64,6 +108,10 @@ export function EmployeeForm({ open, employee, onClose, onSubmit }: EmployeeForm
       setMode('auto')
       setResignDate('')
       setHireDate('')
+      setIsTrainee(false)
+      setWeeklyMin('')
+      setWeeklyMax('')
+      setWeekdayShifts(defaultWeekdayShifts(['A', 'B', 'C']))
     }
     setError(null)
   }, [employee, open])
@@ -95,12 +143,33 @@ export function EmployeeForm({ open, employee, onClose, onSubmit }: EmployeeForm
     setShifts(def.shifts)
     setMode(def.mode)
     setPreferred(def.preferred)
+    if (next === 'housekeeping') {
+      setIsTrainee(false)
+    }
+    if (next === 'pt') {
+      setWeekdayShifts(defaultWeekdayShifts(def.shifts))
+    }
   }
 
   function toggleShift(s: string) {
     const next = shifts.includes(s) ? shifts.filter((x) => x !== s) : [...shifts, s]
     setShifts(next)
     setPreferred((cur) => (cur && !next.includes(cur) ? null : cur))
+  }
+
+  function updateWeekdayShifts(nextWs: Record<string, string[]>) {
+    setWeekdayShifts(nextWs)
+    const union = unionWeekdayShifts(nextWs)
+    setShifts(union)
+    setPreferred((cur) => (cur && !union.includes(cur) ? null : cur))
+  }
+
+  function toggleWeekdayShift(wdKey: string, shift: string) {
+    const cur = weekdayShifts[wdKey] ?? []
+    const nextDay = cur.includes(shift)
+      ? cur.filter((x) => x !== shift)
+      : PT_SHIFTS.filter((s) => s === shift || cur.includes(s))
+    updateWeekdayShifts({ ...weekdayShifts, [wdKey]: nextDay })
   }
 
   const roleOptions: EmployeeRole[] =
@@ -115,13 +184,36 @@ export function EmployeeForm({ open, employee, onClose, onSubmit }: EmployeeForm
       setError('姓名必填')
       return
     }
-    if (shifts.length === 0) {
-      setError('可上班班次至少勾選 1 個')
+    const effectiveShifts = role === 'pt' ? unionWeekdayShifts(weekdayShifts) : shifts
+    if (effectiveShifts.length === 0) {
+      setError(role === 'pt' ? '星期可上班班次至少須勾選 1 個班別' : '可上班班次至少勾選 1 個')
       return
     }
-    if (preferred && !shifts.includes(preferred)) {
+    if (preferred && !effectiveShifts.includes(preferred)) {
       setError('偏好班次必須在可上班班次中')
       return
+    }
+    let parsedMin: number | null = null
+    let parsedMax: number | null = null
+    if (role === 'pt') {
+      if (weeklyMin.trim() !== '') {
+        parsedMin = Number(weeklyMin)
+        if (!Number.isInteger(parsedMin) || parsedMin < 0 || parsedMin > 7) {
+          setError('每週最少上班天數須為 0～7 的整數')
+          return
+        }
+      }
+      if (weeklyMax.trim() !== '') {
+        parsedMax = Number(weeklyMax)
+        if (!Number.isInteger(parsedMax) || parsedMax < 0 || parsedMax > 7) {
+          setError('每週最多上班天數須為 0～7 的整數')
+          return
+        }
+      }
+      if (parsedMin !== null && parsedMax !== null && parsedMin > parsedMax) {
+        setError('每週最少上班天數不可大於最多天數')
+        return
+      }
     }
     setSaving(true)
     setError(null)
@@ -134,9 +226,13 @@ export function EmployeeForm({ open, employee, onClose, onSubmit }: EmployeeForm
           resign_date: resignDate.trim() || null,
           hire_date: hireDate.trim() || null,
           role,
-          available_shifts: shifts,
+          available_shifts: effectiveShifts,
           preferred_shift: preferred,
           scheduling_mode: isModeLocked ? 'manual' : mode,
+          weekly_work_days_min: role === 'pt' ? parsedMin : null,
+          weekly_work_days_max: role === 'pt' ? parsedMax : null,
+          weekday_shifts: role === 'pt' ? weekdayShifts : null,
+          is_trainee: role === 'housekeeping' || isSupportTag ? false : isTrainee,
         },
         role === 'night' ? nightRules : null,
       )
@@ -248,33 +344,180 @@ export function EmployeeForm({ open, employee, onClose, onSubmit }: EmployeeForm
           </select>
         </Field>
 
-        <Field
-          label="可上班班次"
-          hint="至少勾選 1 個；自動排班僅排已勾選的班別（勾選 D 班將於 D 班備援日納入候選）；房務固定為 A。"
-        >
-          <div className="flex flex-wrap gap-2">
-            {(role === 'housekeeping' ? ['A'] : ALL_SHIFTS).map((s) => {
-              const on = shifts.includes(s)
-              const style = getShiftStyle(s)
-              return (
-                <button
-                  key={s}
-                  type="button"
-                  aria-pressed={on}
-                  onClick={() => toggleShift(s)}
-                  className={cn(
-                    'flex h-9 w-12 items-center justify-center rounded border-2 text-sm font-semibold transition',
-                    style.bg,
-                    style.text,
-                    on ? 'border-indigo-500' : 'border-transparent opacity-40',
-                  )}
-                >
-                  {s}
-                </button>
-              )
-            })}
-          </div>
-        </Field>
+        {role !== 'housekeeping' && !isSupportTag && (
+          <Field label="見習狀態">
+            <label className="flex items-start gap-2 rounded-md border border-slate-200 bg-slate-50/70 px-3 py-2 text-sm text-slate-700">
+              <input
+                type="checkbox"
+                checked={isTrainee}
+                onChange={(e) => setIsTrainee(e.target.checked)}
+                className="mt-0.5 h-4 w-4 rounded border-slate-300 text-indigo-600"
+              />
+              <span>
+                <span className="font-medium">見習中</span>
+                <span className="block text-xs text-slate-500">
+                  不能單獨卡班，需非見習正職／管理職同行（H15），且不納入 D 班備援；可搭配一般櫃台或 PT 使用。
+                </span>
+              </span>
+            </label>
+          </Field>
+        )}
+
+        {role === 'pt' ? (
+          <Field
+            label="PT 排班條件"
+            hint="自動排班會依此限制每週天數與各星期可排班別（留空＝不限天數；PT 不排 D 班、不帶見習、少排優先）。"
+          >
+            <div className="space-y-3 rounded-md border border-slate-200 bg-slate-50/60 p-3">
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="text-xs font-medium text-slate-600">每週上班天數：</span>
+                <input
+                  type="number"
+                  min={0}
+                  max={7}
+                  value={weeklyMin}
+                  onChange={(e) => setWeeklyMin(e.target.value)}
+                  placeholder="最少"
+                  aria-label="每週最少上班天數"
+                  className="w-20 rounded-md border border-slate-300 bg-white px-2.5 py-1 text-sm"
+                />
+                <span className="text-xs text-slate-400">～</span>
+                <input
+                  type="number"
+                  min={0}
+                  max={7}
+                  value={weeklyMax}
+                  onChange={(e) => setWeeklyMax(e.target.value)}
+                  placeholder="最多"
+                  aria-label="每週最多上班天數"
+                  className="w-20 rounded-md border border-slate-300 bg-white px-2.5 py-1 text-sm"
+                />
+                <span className="text-xs text-slate-400">天（留空＝不限）</span>
+              </div>
+
+              <div>
+                <div className="mb-1.5 flex flex-wrap items-center justify-between gap-2">
+                  <span className="text-xs font-medium text-slate-600">星期可上班班次</span>
+                  <div className="flex flex-wrap gap-1">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const base = shifts.length > 0 ? PT_SHIFTS.filter((s) => shifts.includes(s)) : ['A', 'B', 'C']
+                        const fill = base.length > 0 ? base : ['A', 'B', 'C']
+                        updateWeekdayShifts(
+                          Object.fromEntries(
+                            WEEKDAY_ROWS.map((w) => [w.key, ['0', '1', '2', '3', '4'].includes(w.key) ? [...fill] : []]),
+                          ),
+                        )
+                      }}
+                      className="rounded border border-slate-300 bg-white px-2 py-0.5 text-[11px] text-slate-600 hover:bg-slate-100"
+                    >
+                      全選平日
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const base = shifts.length > 0 ? PT_SHIFTS.filter((s) => shifts.includes(s)) : ['A', 'B', 'C']
+                        const fill = base.length > 0 ? base : ['A', 'B', 'C']
+                        updateWeekdayShifts(
+                          Object.fromEntries(
+                            WEEKDAY_ROWS.map((w) => [w.key, ['5', '6'].includes(w.key) ? [...fill] : []]),
+                          ),
+                        )
+                      }}
+                      className="rounded border border-slate-300 bg-white px-2 py-0.5 text-[11px] text-slate-600 hover:bg-slate-100"
+                    >
+                      全選假日
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => updateWeekdayShifts(defaultWeekdayShifts(['A', 'B', 'C']))}
+                      className="rounded border border-slate-300 bg-white px-2 py-0.5 text-[11px] text-slate-600 hover:bg-slate-100"
+                    >
+                      全部 A/B/C
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        updateWeekdayShifts(Object.fromEntries(WEEKDAY_ROWS.map((w) => [w.key, []])))
+                      }
+                      className="rounded border border-slate-300 bg-white px-2 py-0.5 text-[11px] text-slate-600 hover:bg-slate-100"
+                    >
+                      清空
+                    </button>
+                  </div>
+                </div>
+                <div className="space-y-1.5">
+                  {WEEKDAY_ROWS.map((wd) => {
+                    const dayList = weekdayShifts[wd.key] ?? []
+                    return (
+                      <div key={wd.key} className="flex items-center gap-2">
+                        <span
+                          className={cn(
+                            'w-9 text-xs font-medium',
+                            wd.key === '5' || wd.key === '6' ? 'text-red-600' : 'text-slate-700',
+                          )}
+                        >
+                          {wd.label}
+                        </span>
+                        <div className="flex gap-1.5">
+                          {PT_SHIFTS.map((s) => {
+                            const on = dayList.includes(s)
+                            const style = getShiftStyle(s)
+                            return (
+                              <button
+                                key={s}
+                                type="button"
+                                aria-pressed={on}
+                                onClick={() => toggleWeekdayShift(wd.key, s)}
+                                className={cn(
+                                  'flex h-7 w-10 items-center justify-center rounded border-2 text-xs font-semibold transition',
+                                  style.bg,
+                                  style.text,
+                                  on ? 'border-indigo-500' : 'border-transparent opacity-35',
+                                )}
+                              >
+                                {s}
+                              </button>
+                            )
+                          })}
+                        </div>
+                      </div>
+                    )
+                  })}
+                </div>
+              </div>
+            </div>
+          </Field>
+        ) : (
+          <Field
+            label="可上班班次"
+            hint="至少勾選 1 個；自動排班僅排已勾選的班別（勾選 D 班將於 D 班備援日納入候選）；房務固定為 A。"
+          >
+            <div className="flex flex-wrap gap-2">
+              {(role === 'housekeeping' ? ['A'] : ALL_SHIFTS).map((s) => {
+                const on = shifts.includes(s)
+                const style = getShiftStyle(s)
+                return (
+                  <button
+                    key={s}
+                    type="button"
+                    aria-pressed={on}
+                    onClick={() => toggleShift(s)}
+                    className={cn(
+                      'flex h-9 w-12 items-center justify-center rounded border-2 text-sm font-semibold transition',
+                      style.bg,
+                      style.text,
+                      on ? 'border-indigo-500' : 'border-transparent opacity-40',
+                    )}
+                  >
+                    {s}
+                  </button>
+                )
+              })}
+            </div>
+          </Field>
+        )}
 
         <Field label="偏好班次" htmlFor={`${baseId}-preferred`}>
           <select
