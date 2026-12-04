@@ -1,6 +1,6 @@
 # 飯店排班系統 — Release Notes
 
-## v1.5.0-beta（2026-12-04 beta）
+## v1.5.0-beta2（2026-12-04 beta）
 
 > 對應 branch：`v1.5.0-beta`（尚未定版、未打 tag）
 > 以 `v1.4.1-beta` 為基礎，新增「**PT（兼職）**」身分與專屬排班規則：支援自動／手動排班、每週最少／最多上班天數（跨月週累計）、星期可上班班次矩陣、少排優先權重（優先於店長卡班），且班表與 PDF 僅呈現上班日（不顯示休／斜線／交叉）。
@@ -26,6 +26,9 @@
   - **班表與存檔只呈現上班日**：自動排班存檔不寫 `OFF`（未上班日維持空白），畫筆與單格編輯禁止對 PT 排 `D` 或 `OFF`；格位檢查與整月驗證納入 H16 與星期班次檢查，且不再對 PT 檢查 H12
   - **PDF 列印**：類別欄顯示 `PT`，沒上班的空白格一律留白、不畫 `/` 或 `X` 休假線條
   - **診斷與臨時異動**：`over_capacity` 改依每週最低工班需求估算（避免加 PT 超過 7 人時誤報）；`solve_adjust` 與 `cross_month_service` 正確轉換 PT 空白格
+- **整庫匯入 Windows 相容與即時升級（`v1.5.0-beta2` 修正）**
+  - `POST /api/v1/database/import` 於備份與換檔前先釋放 SQLAlchemy 連線池（`engine.dispose()` + `gc.collect()`）並清除 `-wal` / `-shm` / `-journal` 暫存檔；若 Windows 上仍遇短暫檔案佔用（`PermissionError`），自動重試或退回 SQLite 線上 `.backup()` 原地覆蓋，解決 Windows 版匯入 500 錯誤
+  - 換檔完成後立即執行 `init_db()` 跑自動 migration，匯入舊版（如 `v1.4.1-beta`）資料庫免重啟即可使用新欄位與資料查詢
 
 ### 測試與相容性
 

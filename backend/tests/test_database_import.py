@@ -167,5 +167,32 @@ assert emps[0].is_trainee == 0
 assert emps[1].name == "舊見習生" and emps[1].role == "general" and emps[1].is_trainee == 1
 print("[PASS] 舊版 schema DB 匯入後立即自動 migration（含 trainee 轉 general+is_trainee）並可正常查詢")
 
+# 7. 模擬 Windows 檔案鎖定（Path.replace 連續拋出 PermissionError）：應自動退回 SQLite backup 覆蓋成功
+from pathlib import Path
+from unittest.mock import patch
+
+locked_src = os.path.join(tmp, "locked_src.db")
+shutil.copy2(os.environ["DB_PATH"], locked_src)
+con = sqlite3.connect(locked_src)
+con.execute("DELETE FROM employees")
+con.execute(
+    "INSERT INTO employees (name, role, available_shifts, scheduling_mode,"
+    " sort_order, is_active, created_at, updated_at)"
+    " VALUES ('備援覆蓋員工', 'general', '[\"A\"]', 'auto', 0, 1, 't', 't')"
+)
+con.commit()
+con.close()
+with open(locked_src, "rb") as f:
+    raw_locked = f.read()
+
+with patch.object(Path, "replace", side_effect=PermissionError("locked")):
+    res_fallback = post_import(raw_locked)
+assert res_fallback["imported"]["employees"] == 1, res_fallback
+db = SessionLocal()
+names_fb = [e.name for e in db.query(Employee).all()]
+db.close()
+assert names_fb == ["備援覆蓋員工"], names_fb
+print("[PASS] Windows PermissionError 模擬下退回 SQLite backup 覆蓋並正常遷移")
+
 print("=" * 70)
 print("DATABASE IMPORT ALL CHECKS PASSED")
