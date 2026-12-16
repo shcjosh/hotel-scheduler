@@ -1,5 +1,6 @@
 import type { EmployeeStats } from '../../api/stats'
 import { ROLE_LABELS } from '../../utils/roles'
+import { traineeEndInMonthLabel } from '../../utils/employee'
 import { cn } from '../../utils/cn'
 import { getShiftStyle } from '../../utils/shift'
 
@@ -15,7 +16,9 @@ interface LeaveTypeInfo {
 export function EmployeeStatsTable({
   rows,
   leaveTypes,
-}: { rows: EmployeeStats[]; leaveTypes: LeaveTypeInfo[] }) {
+  year,
+  month,
+}: { rows: EmployeeStats[]; leaveTypes: LeaveTypeInfo[]; year?: number; month?: number }) {
   return (
     <div className="overflow-auto rounded-lg border border-gray-200 bg-white shadow-sm">
       <table className="w-full text-sm">
@@ -39,12 +42,23 @@ export function EmployeeStatsTable({
           </tr>
         </thead>
         <tbody>
-          {rows.map((e) => (
+          {rows.map((e) => {
+            const endLabel = year && month ? traineeEndInMonthLabel(e, year, month) : null
+            return (
             <tr key={e.employee_id} className="border-t border-gray-100 hover:bg-indigo-50/40">
               <td className="sticky left-0 bg-white px-3 py-1.5 font-medium text-gray-800">
                 {e.nickname ? `${e.nickname} ${e.employee_name}` : e.employee_name}
               </td>
-              <td className="px-2 py-1.5 text-gray-600">{ROLE_LABELS[e.role as keyof typeof ROLE_LABELS] ?? e.role}</td>
+              <td className="px-2 py-1.5 text-gray-600">
+                <span className="inline-flex items-center gap-1">
+                  <span>{ROLE_LABELS[e.role as keyof typeof ROLE_LABELS] ?? e.role}</span>
+                  {(e.is_trainee || e.role === 'trainee') && (
+                    <span className="rounded bg-sky-100 px-1.5 py-0.5 text-[10px] font-semibold text-sky-700">
+                      {endLabel ? `見習至 ${endLabel}` : '見習'}
+                    </span>
+                  )}
+                </span>
+              </td>
               {SHIFT_COLS.map((s) => (
                 <td key={s} className={cn('px-2 py-1.5 text-right font-medium', getShiftStyle(s).text)}>
                   {e.shift_counts[s] ?? 0}
@@ -76,7 +90,8 @@ export function EmployeeStatsTable({
               </td>
               <td className="px-2 py-1.5 text-right text-gray-600">{e.preferred_satisfied}</td>
             </tr>
-          ))}
+            )
+          })}
         </tbody>
       </table>
     </div>

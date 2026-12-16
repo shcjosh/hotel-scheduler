@@ -8,9 +8,12 @@
 驗魔術 header＋必要表＋integrity_check → 自動備份當前庫（留最近 5 份）→
 原子換檔（os.replace）→ engine.dispose() 重連。
 """
+import gc
+import os
 import shutil
 import sqlite3
 import tempfile
+import time
 from datetime import datetime
 from pathlib import Path
 
@@ -21,7 +24,7 @@ from sqlalchemy.orm import Session
 
 from app.api.deps import get_db
 from app.config import DATA_DIR, DB_PATH
-from app.database.connection import engine
+from app.database.connection import engine, init_db
 from app.database.models import Employee, ScheduleEntry, ScheduleSnapshot
 from app.version import __version__
 
@@ -103,6 +106,35 @@ def _validate_import_file(path: str) -> dict:
         con.close()
 
 
+def _replace_db_file(src_path: Path, dst_path: Path) -> None:
+    """釋放 SQLAlchemy 連線池並覆蓋目標 DB（含 Windows 檔案鎖定容錯）。"""
+    engine.dispose()
+    gc.collect()
+    for suffix in ("-wal", "-shm", "-journal"):
+        Path(f"{dst_path}{suffix}").unlink(missing_ok=True)
+    try:
+        src_path.replace(dst_path)
+    except PermissionError:
+        engine.dispose()
+        gc.collect()
+        time.sleep(0.2)
+        try:
+            src_path.replace(dst_path)
+        except PermissionError:
+            # Windows 若仍被防毒軟體或短暫 handle 佔用，退回 SQLite 線上 backup API 原地覆蓋
+            src_con = sqlite3.connect(src_path)
+            dst_con = sqlite3.connect(dst_path)
+            try:
+                src_con.backup(dst_con)
+                dst_con.commit()
+            finally:
+                dst_con.close()
+                src_con.close()
+    if os.name != "nt":
+        # 暫存檔預設 600，換入後補 644，避免之後非 root 讀取（備份/FileBrowser）踩到
+        dst_path.chmod(0o644)
+
+
 @router.post("/database/import")
 async def import_database(request: Request):
     ct = request.headers.get("content-type", "")
@@ -137,19 +169,29 @@ async def import_database(request: Request):
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)
             )
-        # 先備份當前庫，再原子換檔
-        stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
-        backup = DATA_DIR / f"scheduler-backup-{stamp}.db"
-        if DB_PATH.is_file():
-            shutil.copy2(DB_PATH, backup)
-            for old in sorted(DATA_DIR.glob("scheduler-backup-*.db"))[:-BACKUP_KEEP]:
-                old.unlink(missing_ok=True)
-        else:
-            backup = None
-        Path(tmp.name).replace(DB_PATH)
-        # 暫存檔預設 600，換入後補 644，避免之後非 root 讀取（備份/FileBrowser）踩到
-        DB_PATH.chmod(0o644)
-        engine.dispose()
+        try:
+            # 先釋放連線池再備份與換檔（Windows 上連線未關閉會導致 replace 噴 PermissionError 500）
+            engine.dispose()
+            gc.collect()
+            stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
+            backup = DATA_DIR / f"scheduler-backup-{stamp}.db"
+            if DB_PATH.is_file():
+                shutil.copy2(DB_PATH, backup)
+                for old in sorted(DATA_DIR.glob("scheduler-backup-*.db"))[:-BACKUP_KEEP]:
+                    old.unlink(missing_ok=True)
+            else:
+                backup = None
+            _replace_db_file(Path(tmp.name), DB_PATH)
+            engine.dispose()
+            # 舊版匯入的 DB 可能缺少新欄位或新表，換檔後立即跑 migration 補齊 schema
+            init_db()
+        except HTTPException:
+            raise
+        except Exception as exc:
+            raise HTTPException(
+                status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+                detail=f"匯入失敗：{type(exc).__name__}: {exc}",
+            )
     finally:
         Path(tmp.name).unlink(missing_ok=True)
     return {"backup": backup.name if backup else None, "imported": summary}

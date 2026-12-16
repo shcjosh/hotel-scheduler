@@ -14,6 +14,7 @@ interface CellEditModalProps {
   currentShift: string
   currentLeaveTypeCode?: string | null
   availableShifts: string[]
+  allowOff?: boolean
   leaveTypes: LeaveType[]
   isPublished?: boolean
   onClose: () => void
@@ -25,7 +26,7 @@ const LT_PREFIX = 'LT:'
 
 export function CellEditModal({
   open, employeeName, day, month, currentShift, currentLeaveTypeCode, availableShifts,
-  leaveTypes, isPublished, onClose, onValidate, onConfirm,
+  allowOff = true, leaveTypes, isPublished, onClose, onValidate, onConfirm,
 }: CellEditModalProps) {
   const [selected, setSelected] = useState('')
   const [reason, setReason] = useState('')
@@ -48,7 +49,7 @@ export function CellEditModal({
   const isSupport = availableShifts.includes('A1')
   const shiftOptions = isSupport
     ? [...availableShifts, 'EMPTY']
-    : [...availableShifts.filter((s) => s !== 'SPECIAL'), 'OFF']
+    : [...availableShifts.filter((s) => s !== 'SPECIAL'), ...(allowOff ? ['OFF'] : []), 'EMPTY']
 
   function effectiveShift() {
     return selected.startsWith(LT_PREFIX) ? 'SPECIAL' : selected

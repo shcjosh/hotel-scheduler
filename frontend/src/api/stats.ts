@@ -5,6 +5,8 @@ export interface EmployeeStats {
   employee_name: string
   nickname: string | null
   role: string
+  is_trainee?: boolean
+  trainee_end_date?: string | null
   shift_counts: Record<string, number>
   total_work_days: number
   total_off_days: number

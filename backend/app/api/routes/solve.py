@@ -4,14 +4,15 @@ from sqlalchemy.orm import Session
 from app.api.deps import get_db
 from app.schemas.solve import SolveRequest, SolveResponse
 from app.scheduler import data_loader, engine
+from app.scheduler.constraints.hard import _is_trainee_on
 from app.services import schedule_service, snapshot_service, stats_service, status_service, support_service
 
 router = APIRouter()
 
 
 def _source_for(emp, day, shift, data) -> str:
-    if emp.role == "night":
-        return "night_input"
+    if emp.scheduling_mode == "manual":
+        return "night_input" if emp.role == "night" else "manual"
     if day in data.designated_off_days.get(emp.id, []):
         return "designated"
     if day in data.special_leaves.get(emp.id, []):
@@ -29,12 +30,24 @@ def _coverage_gaps(data) -> list[dict]:
     由內部人力吸收另一班）。
     """
     gaps: list[dict] = []
-    capable_a = any("A" in e.available_shifts and e.role != "night" for e in data.employees)
-    capable_c = any("C" in e.available_shifts and e.role != "night" for e in data.employees)
+    def _has_solo_capable(shift: str) -> bool:
+        return any(
+            e.scheduling_mode == "auto"
+            and shift in e.available_shifts
+            and any(
+                data.is_employed_on(e.id, d + 1)
+                and not _is_trainee_on(data, e, d + 1)
+                for d in range(data.num_days)
+            )
+            for e in data.employees
+        )
+
+    capable_a = _has_solo_capable("A")
+    capable_c = _has_solo_capable("C")
     if not capable_a:
-        gaps.append({"day": 0, "shift": "A", "reason": "全月無員工可上 A 班"})
+        gaps.append({"day": 0, "shift": "A", "reason": "全月無可獨立上 A 班的非見習員工"})
     if not capable_c:
-        gaps.append({"day": 0, "shift": "C", "reason": "全月無員工可上 C 班"})
+        gaps.append({"day": 0, "shift": "C", "reason": "全月無可獨立上 C 班的非見習員工"})
 
     if capable_a or capable_c:
         diag = engine.diagnose_support_needs(data)
@@ -77,23 +90,39 @@ def solve(req: SolveRequest, db: Session = Depends(get_db)):
                 db, result.diagnostics, req.year, req.month
             )
 
+    out_schedule = result.schedule
     if result.success and result.schedule:
-        name_to_emp = {e.name: e for e in data.employees}
+        # 僅覆寫「自動排班」員工的格位；手動模式員工（含大夜、PT）、房務與二館支援完全保留不動。
+        # PT 僅寫入上班日（A/B/C/M）與請假（SPECIAL），沒上班日不寫 OFF（維持 EMPTY）。
+        auto_emps = [e for e in data.employees if e.scheduling_mode == "auto"]
+        auto_ids = [e.id for e in auto_emps]
+        pt_names = {e.name for e in data.employees if e.role == "pt"}
+        out_schedule = {
+            name: (["EMPTY" if s == "OFF" else s for s in row] if name in pt_names else row)
+            for name, row in result.schedule.items()
+        }
         entries = []
-        for emp in data.employees:
+        for emp in auto_emps:
             row = result.schedule.get(emp.name)
             if not row:
                 continue
             for d_idx, shift in enumerate(row):
+                day = d_idx + 1
+                if not data.is_employed_on(emp.id, day):
+                    continue
+                if emp.role == "pt" and shift == "OFF":
+                    continue
                 entries.append(
                     {
                         "employee_id": emp.id,
-                        "day": d_idx + 1,
+                        "day": day,
                         "shift": shift,
-                        "source": _source_for(emp, d_idx + 1, shift, data),
+                        "source": _source_for(emp, day, shift, data),
                     }
                 )
-        schedule_service.replace_month_schedule(db, req.year, req.month, entries)
+        schedule_service.replace_month_schedule(
+            db, req.year, req.month, entries, employee_ids=auto_ids
+        )
         snapshot_service.create_snapshot(db, req.year, req.month, name="自動排班結果")
 
     stats_service.store_solve_meta(
@@ -112,7 +141,7 @@ def solve(req: SolveRequest, db: Session = Depends(get_db)):
 
     return SolveResponse(
         success=result.success,
-        schedule=result.schedule,
+        schedule=out_schedule,
         error=result.error,
         status=result.status,
         solve_time=round(result.solve_time, 3),

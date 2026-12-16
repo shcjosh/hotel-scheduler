@@ -1,3 +1,20 @@
+from app.scheduler.constraints.hard import _is_trainee_on
+
+
+def _is_trainee_any_day(data, emp) -> bool:
+    return any(
+        data.is_employed_on(emp.id, d + 1) and _is_trainee_on(data, emp, d + 1)
+        for d in range(data.num_days)
+    )
+
+
+def _is_solo_any_day(data, emp) -> bool:
+    return any(
+        data.is_employed_on(emp.id, d + 1) and not _is_trainee_on(data, emp, d + 1)
+        for d in range(data.num_days)
+    )
+
+
 def day_in(emp_id, day, mapping):
     return day in mapping.get(emp_id, [])
 
@@ -66,13 +83,20 @@ def _weekly_off_shortage(data, emp_id) -> list[dict]:
     return issues
 
 
+def _is_partial_month(data, emp) -> bool:
+    return (
+        emp.id in getattr(data, "resign_cutoff", {})
+        or emp.id in getattr(data, "hire_start", {})
+    )
+
+
 def _h9_cross_month_off(data, emp) -> dict | None:
     """H9：跨月週（週一制）的休假日數是否還有調整空間。
 
-    solver 的 H9 只套用在非大夜、非月中離職員工（hard._rule_enabled），
+    solver 的 H9 只套用在非手動、非月中到職/離職員工（hard._rule_enabled），
     這裡必須用同一範圍，避免把不會造成求解失敗的情境報成原因。
     """
-    if emp.role == "night" or emp.id in getattr(data, "resign_cutoff", {}):
+    if getattr(emp, "scheduling_mode", "auto") == "manual" or _is_partial_month(data, emp):
         return None
     if not data.weeks:
         return None
@@ -131,27 +155,92 @@ def diagnose_detailed(data):
     """Return structured diagnostics: {likely_causes, constraint_analysis}."""
     causes = []
     idx = data.emp_index()
-    a_capable = [e for e in data.employees if "A" in e.available_shifts and e.role != "night"]
-    c_capable = [e for e in data.employees if "C" in e.available_shifts and e.role != "night"]
-    non_night = [e for e in data.employees if e.role != "night"]
+    auto_emps = [e for e in data.employees if getattr(e, "scheduling_mode", "auto") == "auto"]
+    solo_capable = [e for e in auto_emps if _is_solo_any_day(data, e)]
+    mentors = [e for e in auto_emps if _is_solo_any_day(data, e) and e.role != "pt"]
+    a_capable = [e for e in solo_capable if "A" in e.available_shifts]
+    c_capable = [e for e in solo_capable if "C" in e.available_shifts]
+    mentor_a = [e for e in mentors if "A" in e.available_shifts]
+    mentor_c = [e for e in mentors if "C" in e.available_shifts]
+    non_night = auto_emps
+    trainees = [e for e in auto_emps if _is_trainee_any_day(data, e)]
 
     if len(a_capable) < 1:
         causes.append(_cause("coverage_gap", "critical",
-            "無員工可上 A 班，每日 A 班覆蓋不可能",
-            "新增可上 A 班的日班櫃台"))
+            "無可獨立上 A 班的非見習自動排班員工（見習生需有人帶，不能單獨卡 A 班）",
+            "新增或勾選可上 A 班的一般櫃台或管理職"))
     if len(c_capable) < 1:
         causes.append(_cause("coverage_gap", "critical",
-            "無員工可上 C 班，每日 C 班覆蓋不可能",
-            "新增可上 C 班的員工（日班櫃台或 C+D 備援）"))
+            "無可獨立上 C 班的非見習自動排班員工（見習生需有人帶，不能單獨卡 C 班）",
+            "新增或勾選可上 C 班的自動排班員工"))
 
-    # capacity: non-night work slots per week <= 35 (5/day * 7); each works 5/week
-    max_non_night = 7
-    if len(non_night) > max_non_night:
+    # H15：見習生需要非見習且非 PT 人員同行；若某天可帶人的 A/C 人力不足，直接指出原因。
+    if trainees and (not mentor_a or not mentor_c):
+        causes.append(_cause("trainee_mentor_gap", "critical",
+            "見習生需要非見習、非 PT 的正職或管理職同行，目前缺少可帶 A 或 C 班的導師人力（H15）",
+            "新增或勾選可上 A/C 班的一般櫃台或管理職"))
+    elif trainees and mentor_a and mentor_c:
+        manual_all = getattr(data, "manual_schedule", {})
+        manual_mentors = [
+            e for e in data.employees
+            if getattr(e, "scheduling_mode", "auto") == "manual" and e.role != "pt"
+        ]
+        shortage_days = []
+        for d in range(data.num_days):
+            day = d + 1
+            if not any(
+                data.is_employed_on(e.id, day) and _is_trainee_on(data, e, day)
+                for e in trainees
+            ):
+                continue
+
+            def available(emp):
+                return (
+                    day not in data.designated_off_days.get(emp.id, [])
+                    and day not in data.special_leaves.get(emp.id, [])
+                    and getattr(data, "hire_start", {}).get(emp.id, 1)
+                    <= day
+                    <= data.resign_cutoff.get(emp.id, data.num_days)
+                    and not _is_trainee_on(data, emp, day)
+                )
+
+            day_a = [e for e in mentor_a if available(e)] + [
+                e
+                for e in manual_mentors
+                if data.is_employed_on(e.id, day)
+                and not _is_trainee_on(data, e, day)
+                and manual_all.get(e.id, {}).get(day) == "A"
+            ]
+            day_c = [e for e in mentor_c if available(e)] + [
+                e
+                for e in manual_mentors
+                if data.is_employed_on(e.id, day)
+                and not _is_trainee_on(data, e, day)
+                and manual_all.get(e.id, {}).get(day) == "C"
+            ]
+            day_mentors = {e.id for e in day_a} | {e.id for e in day_c}
+            if not day_a or not day_c or len(day_mentors) < 2:
+                shortage_days.append(day)
+        if shortage_days:
+            shown = "、".join(str(d) for d in shortage_days[:5])
+            more = "" if len(shortage_days) <= 5 else f" 等 {len(shortage_days)} 天"
+            causes.append(_cause("trainee_mentor_gap", "critical",
+                f"見習同行人力不足（{data.month}/{shown}{more}）：這些日期缺少可帶人的 A 或 C 班非見習人員（H15）",
+                "調整這些日期的休假，或新增可上 A/C 的非見習員工"))
+
+    # capacity: auto work slots per week <= 35 (5/day * 7); 正職每週 5 天，PT 計入每週最少上班天數
+    est_slots = sum(
+        (getattr(e, "weekly_work_days_min", None) or 0) if e.role == "pt" else 5
+        for e in auto_emps
+    )
+    if est_slots > 35:
         causes.append(_cause("over_capacity", "critical",
-            f"非大夜員工 {len(non_night)} 人，超過每日上班上限（A2+B1+C2=5/天，每週最多約 {max_non_night} 人可行）",
-            "減少員工人數或放寬班次覆蓋上限"))
+            f"自動排班每週最低工班需求約 {est_slots} 班，超過每日上班上限（A2+B1+C2=5/天，每週上限 35 班）",
+            "減少自動排班員工人數、調降 PT 每週最少天數，或將部分員工切換為手動模式"))
 
-    for emp in data.employees:
+    for emp in auto_emps:
+        if emp.role == "pt":
+            continue
         days = data.designated_off_days.get(emp.id, [])
         if len(days) > 2:
             causes.append(_cause("designated_over_limit", "warning",
@@ -159,13 +248,17 @@ def diagnose_detailed(data):
                 f"將指定休假減至 2 天：{days}"))
 
     # H9：跨月週可休天數不足，或指定休假超過上月留下來的應休額度
-    for emp in data.employees:
+    for emp in auto_emps:
+        if emp.role == "pt":
+            continue
         cause = _h9_cross_month_off(data, emp)
         if cause:
             causes.append(cause)
 
     # H3 weekend-off conflict: too many weekday leaves force weekend rest
-    for emp in data.employees:
+    for emp in auto_emps:
+        if emp.role == "pt" or _is_partial_month(data, emp):
+            continue
         mandatory = _mandatory_weekend_off(data, emp.id)
         if mandatory > 2:
             causes.append(_cause("leave_weekend_conflict", "critical",
@@ -173,8 +266,8 @@ def diagnose_detailed(data):
                 "減少平日請假，或將部分請假改到週末/特休"))
 
     # H2 weekly-off shortage: special leave covering a whole week leaves no OFF
-    for emp in data.employees:
-        if emp.role == "night":
+    for emp in auto_emps:
+        if emp.role == "pt" or _is_partial_month(data, emp):
             continue
         for issue in _weekly_off_shortage(data, emp.id):
             days = issue["days"]
@@ -183,13 +276,28 @@ def diagnose_detailed(data):
                 f"{emp.name} 特休涵蓋 {data.month}/{first}~{data.month}/{last} 整個完整週，該週無足夠天數排一般休（H2 每週需 2 天，特休不計入）",
                 "將該週其中 2 天改為指定休假（即可連休），或把部分特休挪到其他週"))
 
+    manual_all = getattr(data, "manual_schedule", {})
     for day, emp_id in data.d_backup_assignments.items():
         i = idx.get(emp_id)
         if i is None:
             causes.append(_cause("d_backup_gap", "critical",
                 f"{day} 號備援日指派員工不存在", "重新指派備援人員"))
             continue
-        candidates = [e for e in data.employees if e.id != emp_id and "C" in e.available_shifts and e.role != "night"]
+        if data.is_external(day, "C"):
+            continue
+        manual_c = any(
+            e.id != emp_id
+            and getattr(e, "scheduling_mode", "auto") == "manual"
+            and not _is_trainee_on(data, e, day)
+            and manual_all.get(e.id, {}).get(day) == "C"
+            for e in data.employees
+        )
+        if manual_c:
+            continue
+        candidates = [
+            e for e in auto_emps
+            if e.id != emp_id and "C" in e.available_shifts and not _is_trainee_on(data, e, day)
+        ]
         fixed = [e.name for e in candidates if day in data.special_leaves.get(e.id, []) or day in data.designated_off_days.get(e.id, [])]
         if len(candidates) - len(fixed) < 1:
             causes.append(_cause("d_backup_gap", "critical",
@@ -200,11 +308,13 @@ def diagnose_detailed(data):
         causes.append({
             **_cause("d_backup_unfillable", "critical",
                 f"{data.month}/{day} D 班備援無法指派：{reason}",
-                "指派其他 CD 備援/管理職，或略過此備援日"),
+                "勾選其他自動排班人員的 D 班，或略過此備援日"),
             "day": day,
         })
 
-    for emp in data.employees:
+    for emp in auto_emps:
+        if emp.id in getattr(data, "hire_start", {}):
+            continue
         prev = data.previous_month.get(emp.id)
         if not prev:
             continue
@@ -214,7 +324,7 @@ def diagnose_detailed(data):
             forced.append("OFF")
         if day_in(emp.id, 1, data.special_leaves):
             forced.append("SPECIAL")
-        if emp.role == "cd_backup" and data.d_backup_assignments.get(1) == emp.id:
+        if data.d_backup_assignments.get(1) == emp.id:
             forced.append("D")
         if not forced:
             continue
@@ -257,6 +367,8 @@ def diagnose_detailed(data):
             "c_capable": len(c_capable),
             "night_count": len([e for e in data.employees if e.role == "night"]),
             "cd_backup_count": len([e for e in data.employees if e.role == "cd_backup"]),
+            "trainee_count": len(trainees),
+            "pt_count": len([e for e in data.employees if e.role == "pt"]),
         },
     }
 

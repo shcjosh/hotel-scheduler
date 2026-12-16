@@ -11,7 +11,12 @@ from app.database.models import (
     now_iso,
 )
 from app.scheduler.off_count import count_off_blocks
-from app.services.employee_service import not_housekeeping_clause, visible_in_month_clause
+from app.services.employee_service import (
+    employment_window_error,
+    is_schedulable_on,
+    not_housekeeping_clause,
+    visible_in_month_clause,
+)
 
 
 def _num_days(year: int, month: int) -> int:
@@ -71,10 +76,19 @@ def count_consecutive_off(
     """Return (run_count, run_days) where run_days are days in counted 連休 blocks.
 
     連休 = 連續非上班日（OFF + SPECIAL）長度 >=2 且含至少 1 天 OFF。
+    員工到職日之前與離職日之後不計入連休。
     """
     num_days = _num_days(year, month)
+    emp = db.get(Employee, emp_id)
     designated, special, sched = _load_sets(db, emp_id, year, month)
-    shifts = [_day_status(d, designated, special, sched) for d in range(1, num_days + 1)]
+    shifts = [
+        (
+            _day_status(d, designated, special, sched)
+            if (emp is None or is_schedulable_on(emp, year, month, d))
+            else None
+        )
+        for d in range(1, num_days + 1)
+    ]
     count, run_days = count_off_blocks(shifts)
     return count, [d + 1 for d in run_days]
 
@@ -122,18 +136,24 @@ def get_off_day_summary(db: Session, year: int, month: int) -> dict:
             .order_by(Employee.id)
         )
     )
+    emp_by_id = {e.id: e for e in employees}
     leave_by_emp: dict[int, dict[str, int]] = {}
     for row in db.scalars(
         select(SpecialLeave).where(
             SpecialLeave.year == year, SpecialLeave.month == month
         )
     ):
+        emp_obj = emp_by_id.get(row.employee_id)
+        if emp_obj is not None and not is_schedulable_on(emp_obj, year, month, row.day):
+            continue
         leave_by_emp.setdefault(row.employee_id, {}).setdefault(row.leave_type, 0)
         leave_by_emp[row.employee_id][row.leave_type] += 1
 
     summary: dict[str, dict] = {}
     for emp in employees:
         designated, special, _ = _load_sets(db, emp.id, year, month)
+        designated = {d for d in designated if is_schedulable_on(emp, year, month, d)}
+        special = {d for d in special if is_schedulable_on(emp, year, month, d)}
         count, run_days = count_consecutive_off(db, emp.id, year, month)
         leave_counts = leave_by_emp.get(emp.id, {})
         summary[str(emp.id)] = {
@@ -150,10 +170,14 @@ def get_off_day_summary(db: Session, year: int, month: int) -> dict:
 def add_designated_off(
     db: Session, emp_id: int, year: int, month: int, day: int
 ) -> DesignatedOffDay:
-    if db.get(Employee, emp_id) is None:
+    emp = db.get(Employee, emp_id)
+    if emp is None:
         raise ValueError("員工不存在")
     if day < 1 or day > _num_days(year, month):
         raise ValueError("日期無效")
+    emp_err = employment_window_error(emp, year, month, day)
+    if emp_err is not None:
+        raise ValueError(emp_err)
 
     existing = list(
         db.scalars(
@@ -166,7 +190,8 @@ def add_designated_off(
     )
     if any(d.day == day for d in existing):
         raise ValueError("該日已為指定休假")
-    if len(existing) >= 2:
+    is_pt = emp.role == "pt"
+    if not is_pt and len(existing) >= 2:
         raise ValueError("指定休假每月最多 2 天")
     if (
         db.scalars(
@@ -186,10 +211,11 @@ def add_designated_off(
     )
     db.add(rec)
     db.flush()
-    count, _ = count_consecutive_off(db, emp_id, year, month)
-    if count > 2:
-        db.rollback()
-        raise ValueError(f"連休每月最多 2 次（將造成 {count} 次）")
+    if not is_pt:
+        count, _ = count_consecutive_off(db, emp_id, year, month)
+        if count > 2:
+            db.rollback()
+            raise ValueError(f"連休每月最多 2 次（將造成 {count} 次）")
     db.commit()
     db.refresh(rec)
     return rec
@@ -215,12 +241,13 @@ def remove_designated_off(
 def _sync_night_schedule(
     db: Session, emp: Employee, year: int, month: int, day: int, shift: str
 ) -> None:
-    """大夜假別與班表格位同步（source 一律 night_input）。
+    """手動模式員工（含大夜專職）假別與班表格位同步。
 
-    一般員工的假別是排班輸入資料，求解後才反映到格位；大夜格位為手動輸入、
-    不會再經求解覆蓋，因此休假管理新增/移除假別時直接同步該日格位。
+    自動排班員工的假別是排班輸入資料，求解後才反映到格位；
+    手動模式員工格位不會經求解覆蓋，因此休假管理新增/移除假別時直接同步該日格位。
+    大夜專職維持 source=night_input（清空班表時保留），其他手動員工使用 source=manual。
     """
-    if emp.role != "night":
+    if emp.scheduling_mode != "manual":
         return
     # 二館支援（tag）維持 A1/C1/D1 手動支援班，不寫入 D/OFF/假別格位。
     if emp.tag:
@@ -229,8 +256,9 @@ def _sync_night_schedule(
     from app.services import status_service
 
     if status_service.get_status(db, year, month) == "locked":
-        raise PermissionError("班表已鎖定，請先解鎖才能調整大夜假別")
+        raise PermissionError("班表已鎖定，請先解鎖才能調整手動排班假別")
 
+    entry_source = "night_input" if emp.role == "night" else "manual"
     existing = db.scalars(
         select(ScheduleEntry).where(
             ScheduleEntry.employee_id == emp.id,
@@ -247,12 +275,12 @@ def _sync_night_schedule(
                 month=month,
                 day=day,
                 shift=shift,
-                source="night_input",
+                source=entry_source,
             )
         )
     else:
         existing.shift = shift
-        existing.source = "night_input"
+        existing.source = entry_source
         existing.updated_at = now_iso()
 
 
@@ -264,6 +292,9 @@ def add_special_leave(
         raise ValueError("員工不存在")
     if day < 1 or day > _num_days(year, month):
         raise ValueError("日期無效")
+    emp_err = employment_window_error(emp, year, month, day)
+    if emp_err is not None:
+        raise ValueError(emp_err)
     from app.database.models import LeaveType
 
     if db.get(LeaveType, leave_type) is None:

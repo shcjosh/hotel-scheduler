@@ -5,6 +5,29 @@ import { displayName } from '../../utils/employee'
 import { cn } from '../../utils/cn'
 import type { Employee } from '../../types'
 
+const SHORT_WEEKDAYS = ['一', '二', '三', '四', '五', '六', '日']
+
+function formatPtSummary(emp: Employee): string | null {
+  if (emp.role !== 'pt') return null
+  const parts: string[] = []
+  const min = emp.weekly_work_days_min
+  const max = emp.weekly_work_days_max
+  if (min != null && max != null) {
+    parts.push(min === max ? `每週 ${min} 天` : `每週 ${min}~${max} 天`)
+  } else if (min != null) {
+    parts.push(`每週 ≥${min} 天`)
+  } else if (max != null) {
+    parts.push(`每週 ≤${max} 天`)
+  }
+  if (emp.weekday_shifts) {
+    const days = SHORT_WEEKDAYS.filter((_, idx) => (emp.weekday_shifts?.[String(idx)]?.length ?? 0) > 0)
+    if (days.length > 0 && days.length < 7) {
+      parts.push(days.join(''))
+    }
+  }
+  return parts.length > 0 ? parts.join(' · ') : null
+}
+
 interface EmployeeListProps {
   employees: Employee[]
   onEdit: (emp: Employee) => void
@@ -17,6 +40,8 @@ interface EmployeeListProps {
 }
 
 export function EmployeeList({ employees, onEdit, onDelete, onResign, onMoveUp, onMoveDown, reorderable = true, readOnly = false }: EmployeeListProps) {
+  const now = new Date()
+  const todayIso = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`
   if (employees.length === 0) {
     return (
       <div className="rounded-lg border border-dashed border-gray-300 bg-white p-12 text-center text-gray-500">
@@ -97,7 +122,38 @@ export function EmployeeList({ employees, onEdit, onDelete, onResign, onMoveUp, 
                 )}
               </td>
               <td className="px-4 py-2 text-gray-600">
-                {ROLE_LABELS[emp.role]}
+                <div className="flex items-center gap-1.5">
+                  <span>{ROLE_LABELS[emp.role]}</span>
+                  {(emp.is_trainee || emp.role === 'trainee') && (
+                    emp.trainee_end_date ? (
+                      emp.trainee_end_date >= todayIso ? (
+                        <span
+                          className="rounded bg-sky-100 px-1.5 py-0.5 text-[10px] font-semibold text-sky-700"
+                          title={`最後一天見習 ${emp.trainee_end_date}，隔天起加入有效人力`}
+                        >
+                          見習至 {emp.trainee_end_date}
+                        </span>
+                      ) : (
+                        <span
+                          className="rounded bg-gray-200 px-1.5 py-0.5 text-[10px] font-semibold text-gray-600"
+                          title="已結束見習，現為有效人力"
+                        >
+                          見習結束 {emp.trainee_end_date}
+                        </span>
+                      )
+                    ) : (
+                      <span className="rounded bg-sky-100 px-1.5 py-0.5 text-[10px] font-semibold text-sky-700">
+                        見習
+                      </span>
+                    )
+                  )}
+                </div>
+                {(() => {
+                  const ptSummary = formatPtSummary(emp)
+                  return ptSummary ? (
+                    <div className="text-[11px] text-slate-400">{ptSummary}</div>
+                  ) : null
+                })()}
               </td>
               <td className="px-4 py-2">
                 <div className="flex gap-1">

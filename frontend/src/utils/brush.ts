@@ -31,8 +31,7 @@ export function toolFromKey(key: string | null): BrushTool | null {
  * 規則與後端格位限制一致：
  * - 房務：只允許 A / OFF / 假別
  * - 二館支援（tag）：只允許 A1 / C1 / D1，不能塗假別
- * - 大夜：只允許 D / OFF / 假別
- * - 其他：不可塗 D（D 由大夜或備援指派）
+ * - 本館櫃台（含一般／大夜／管理職／見習）：A / B / C / D / M / OFF / 假別皆可排
  */
 export function targetForTool(
   tool: BrushTool,
@@ -49,13 +48,14 @@ export function targetForTool(
     return ['A1', 'C1', 'D1'].includes(tool.shift) ? { shift: tool.shift } : null
   }
 
-  if (tool.kind === 'leave') return { shift: 'SPECIAL', leaveType: tool.code }
-
-  if (employee.role === 'night') {
-    return tool.shift === 'D' || tool.shift === 'OFF' ? { shift: tool.shift } : null
+  if (employee.role === 'pt') {
+    if (tool.kind === 'leave') return { shift: 'SPECIAL', leaveType: tool.code }
+    return ['A', 'B', 'C', 'M'].includes(tool.shift) ? { shift: tool.shift } : null
   }
 
-  return tool.shift === 'D' ? null : { shift: tool.shift }
+  if (tool.kind === 'leave') return { shift: 'SPECIAL', leaveType: tool.code }
+
+  return ['A', 'B', 'C', 'D', 'M', 'OFF'].includes(tool.shift) ? { shift: tool.shift } : null
 }
 
 /** 要塗的值與現況相同 → 視為「取消這格的暫存」。 */

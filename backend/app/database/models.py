@@ -30,6 +30,14 @@ class Employee(Base):
     available_shifts: Mapped[str] = mapped_column(Text, nullable=False)
     preferred_shift: Mapped[str | None] = mapped_column(Text, nullable=True)
     scheduling_mode: Mapped[str] = mapped_column(Text, nullable=False)
+    # PT 每週上班天數上下限（NULL = 不限）與依星期幾可用班次 JSON（"0"~"6"，NULL = 沿用 available_shifts）
+    weekly_work_days_min: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    weekly_work_days_max: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    weekday_shifts: Mapped[str | None] = mapped_column(Text, nullable=True)
+    # 見習中旗標（0=否, 1=是）；可搭配一般櫃台或 PT 等角色使用（受 H15 見習同行約束、排除 D 班備援）。
+    is_trainee: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default="0")
+    # 見習結束日（最後一天見習，YYYY-MM-DD；NULL = 不限期見習直到手動取消勾選）。
+    trainee_end_date: Mapped[str | None] = mapped_column(Text, nullable=True)
     is_active: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
     created_at: Mapped[str] = mapped_column(Text, nullable=False, default=now_iso)
     updated_at: Mapped[str] = mapped_column(Text, nullable=False, default=now_iso)

@@ -1,5 +1,5 @@
 export type ShiftType = 'A' | 'B' | 'C' | 'D' | 'M' | 'OFF' | 'SPECIAL'
-export type EmployeeRole = 'general' | 'night' | 'cd_backup' | 'manager' | 'housekeeping'
+export type EmployeeRole = 'general' | 'night' | 'cd_backup' | 'manager' | 'housekeeping' | 'trainee' | 'pt'
 export type SchedulingMode = 'auto' | 'manual'
 export type ScheduleStatus = 'draft' | 'published' | 'locked'
 
@@ -24,6 +24,11 @@ export interface Employee {
   available_shifts: string[]
   preferred_shift: string | null
   scheduling_mode: SchedulingMode
+  weekly_work_days_min: number | null
+  weekly_work_days_max: number | null
+  weekday_shifts: Record<string, string[]> | null
+  is_trainee: boolean
+  trainee_end_date: string | null
   is_active: number
   created_at: string
   updated_at: string

@@ -1,6 +1,10 @@
 from app.scheduler.constraints.hard import (
     COVERAGE_BACKUP_SHIFTS,
     WORK_SHIFTS,
+    _is_manual,
+    _is_partial_month,
+    _is_pt,
+    _is_trainee_on,
     _rule_enabled,
     build_off_block_counters,
 )
@@ -10,8 +14,9 @@ from app.scheduler.validator import _prev_day1
 def add_s1_avoid_5_consecutive(model, x, data, fixed):
     terms = []
     stat_vars = []
-    n = len(data.employees)
-    for e in range(n):
+    for e, emp in enumerate(data.employees):
+        if _is_manual(emp):
+            continue
         for d in range(data.num_days - 4):
             work_count = sum(
                 x[e][d + i][s] for i in range(5) for s in WORK_SHIFTS
@@ -36,6 +41,8 @@ def add_s2_avoid_b_to_a(model, x, data, fixed):
     terms = []
     stat_vars = []
     for e, emp in enumerate(data.employees):
+        if _is_manual(emp):
+            continue
         avail = set(emp.available_shifts)
         if not ({"A", "B"} <= avail):
             continue
@@ -45,7 +52,7 @@ def add_s2_avoid_b_to_a(model, x, data, fixed):
             )
             terms.append(term)
             stat_vars.append(var)
-        if _prev_day1(data, emp.id) == "B":
+        if emp.id not in getattr(data, "hire_start", {}) and _prev_day1(data, emp.id) == "B":
             terms.append(x[e][0]["A"] * (-5))
             stat_vars.append(x[e][0]["A"])
     return terms, {"s2": stat_vars}
@@ -55,6 +62,8 @@ def add_s3_avoid_c_to_b(model, x, data, fixed):
     terms = []
     stat_vars = []
     for e, emp in enumerate(data.employees):
+        if _is_manual(emp):
+            continue
         avail = set(emp.available_shifts)
         if not ({"B", "C"} <= avail):
             continue
@@ -64,7 +73,7 @@ def add_s3_avoid_c_to_b(model, x, data, fixed):
             )
             terms.append(term)
             stat_vars.append(var)
-        if _prev_day1(data, emp.id) == "C":
+        if emp.id not in getattr(data, "hire_start", {}) and _prev_day1(data, emp.id) == "C":
             terms.append(x[e][0]["B"] * (-5))
             stat_vars.append(x[e][0]["B"])
     return terms, {"s3": stat_vars}
@@ -74,24 +83,31 @@ def add_s5_preferred_shift(model, x, data, fixed):
     terms = []
     stat_vars = []
     for e, emp in enumerate(data.employees):
+        if _is_manual(emp):
+            continue
         p = emp.preferred_shift
         if p is None:
             continue
+        weight = 2 if _is_pt(emp) else 5
         for d in range(data.num_days):
             if (e, d) in fixed:
                 continue
-            terms.append(x[e][d][p] * 5)
+            terms.append(x[e][d][p] * weight)
             stat_vars.append(x[e][d][p])
     return terms, {"s5": stat_vars}
 
 
 def add_s6_fairness(model, x, data, fixed):
-    n = len(data.employees)
-    if n <= 1:
+    auto_indices = [
+        e
+        for e, emp in enumerate(data.employees)
+        if not _is_manual(emp) and not _is_partial_month(data, emp) and not _is_pt(emp)
+    ]
+    if len(auto_indices) <= 1:
         return [], {"s6_max": None, "s6_min": None}
     totals = [
         sum(x[e][d][s] for d in range(data.num_days) for s in WORK_SHIFTS)
-        for e in range(n)
+        for e in auto_indices
     ]
     max_t = model.NewIntVar(0, data.num_days, "s6_max_work")
     min_t = model.NewIntVar(0, data.num_days, "s6_min_work")
@@ -101,25 +117,15 @@ def add_s6_fairness(model, x, data, fixed):
 
 
 def add_s7_d_backup_minimize(model, x, data, fixed):
-    terms = []
-    stat_vars = []
-    backup_days = set(data.d_backup_requests)
-    for e, emp in enumerate(data.employees):
-        if emp.role != "cd_backup":
-            continue
-        for d in range(data.num_days):
-            if (d + 1) in backup_days:
-                continue
-            terms.append(x[e][d]["D"] * (-2))
-            stat_vars.append(x[e][d]["D"])
-    return terms, {"s7": stat_vars}
+    """v1.4.0 起非 D 班備援日已於 H7 硬性禁止自動排 D，此軟性項固定為 0（保留欄位向後相容）。"""
+    return [], {"s7": []}
 
 
 def add_s8_manager_backup_minimize(model, x, data, fixed):
     terms = []
     stat_vars = []
     for e, emp in enumerate(data.employees):
-        if emp.role != "manager":
+        if emp.role != "manager" or _is_manual(emp):
             continue
         for d in range(data.num_days):
             for s in COVERAGE_BACKUP_SHIFTS:
@@ -149,9 +155,10 @@ def add_s9_prefer_off_blocks(model, x, data, fixed):
 
 
 def add_s10_weekend_staffing(model, x, data, fixed):
-    """S10: 白天班（A/B/C）人數組合偏好（M/D 不計入白天班）：
-    - 週五、週六：恰 2A+2C（B=0）獎勵 +18；恰 1A+1B+1C 獎勵 +15；M 班每 1 人獎勵 +6
-    - 週日～週四：恰 1A+1B+1C 獎勵 +5；白天班（A+B+C）>= 4 人懲罰 -10
+    """S10: 白天班（A/B/C）人數組合偏好（M/D 不計入白天班，且排除當日見習中人員）：
+    - 週五、週六：恰 2A+2C（B=0）+18、恰 1A+1B+1C +15、M 每人 +6；
+    - 週日～週四：恰 1A+1B+1C +5、白天班（A+B+C）>= 4 人懲罰 -10；
+    - 見習結束日隔天起自動重新計入 S10。
     """
     terms = []
     stat_vars = {
@@ -161,13 +168,20 @@ def add_s10_weekend_staffing(model, x, data, fixed):
         "s10_weekday_abc": [],
         "s10_weekday_avoid_4p": [],
     }
-    n = len(data.employees)
     fri_sat = set(data.fridays) | set(data.saturdays)
 
     for d in range(data.num_days):
-        a_sum = sum(x[e][d]["A"] for e in range(n))
-        b_sum = sum(x[e][d]["B"] for e in range(n))
-        c_sum = sum(x[e][d]["C"] for e in range(n))
+        day = d + 1
+        non_trainees = [
+            e
+            for e, emp in enumerate(data.employees)
+            if not _is_trainee_on(data, emp, day)
+        ]
+        if not non_trainees:
+            continue
+        a_sum = sum(x[e][d]["A"] for e in non_trainees)
+        b_sum = sum(x[e][d]["B"] for e in non_trainees)
+        c_sum = sum(x[e][d]["C"] for e in non_trainees)
         day_total = a_sum + b_sum + c_sum
 
         if d in fri_sat:
@@ -188,7 +202,7 @@ def add_s10_weekend_staffing(model, x, data, fixed):
             stat_vars["s10_frisat_2a2c"].append(is_2a2c)
             stat_vars["s10_frisat_abc"].append(is_abc)
 
-            m_sum = sum(x[e][d]["M"] for e in range(n))
+            m_sum = sum(x[e][d]["M"] for e in non_trainees)
             terms.append(m_sum * 6)
             stat_vars["s10_frisat_m"].append(m_sum)
         else:
@@ -211,6 +225,22 @@ def add_s10_weekend_staffing(model, x, data, fixed):
     return terms, stat_vars
 
 
+def add_s11_pt_work_minimize(model, x, data, fixed):
+    """S11：PT 少排優先（每排 1 班懲罰 -11）。
+    僅在補人力缺口、避免店長卡班（S8 -15）、或週五六湊 2A2C（+18）時派 PT 上班。
+    """
+    terms = []
+    stat_vars = []
+    for e, emp in enumerate(data.employees):
+        if not _is_pt(emp) or _is_manual(emp):
+            continue
+        for d in range(data.num_days):
+            for s in WORK_SHIFTS:
+                terms.append(x[e][d][s] * (-11))
+                stat_vars.append(x[e][d][s])
+    return terms, {"s11": stat_vars}
+
+
 SOFT_FUNCTIONS = [
     ("S1", add_s1_avoid_5_consecutive),
     ("S2", add_s2_avoid_b_to_a),
@@ -221,6 +251,7 @@ SOFT_FUNCTIONS = [
     ("S8", add_s8_manager_backup_minimize),
     ("S9", add_s9_prefer_off_blocks),
     ("S10", add_s10_weekend_staffing),
+    ("S11", add_s11_pt_work_minimize),
 ]
 
 
