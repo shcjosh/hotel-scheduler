@@ -4,6 +4,7 @@ from app.scheduler.constraints.hard import (
     _is_manual,
     _is_partial_month,
     _is_pt,
+    _is_trainee_on,
     _rule_enabled,
     build_off_block_counters,
 )
@@ -154,9 +155,10 @@ def add_s9_prefer_off_blocks(model, x, data, fixed):
 
 
 def add_s10_weekend_staffing(model, x, data, fixed):
-    """S10: 白天班（A/B/C）人數組合偏好（M/D 不計入白天班）：
-    - 週五、週六：恰 2A+2C（B=0）獎勵 +18；恰 1A+1B+1C 獎勵 +15；M 班每 1 人獎勵 +6
-    - 週日～週四：恰 1A+1B+1C 獎勵 +5；白天班（A+B+C）>= 4 人懲罰 -10
+    """S10: 白天班（A/B/C）人數組合偏好（M/D 不計入白天班，且排除當日見習中人員）：
+    - 週五、週六：恰 2A+2C（B=0）+18、恰 1A+1B+1C +15、M 每人 +6；
+    - 週日～週四：恰 1A+1B+1C +5、白天班（A+B+C）>= 4 人懲罰 -10；
+    - 見習結束日隔天起自動重新計入 S10。
     """
     terms = []
     stat_vars = {
@@ -166,13 +168,20 @@ def add_s10_weekend_staffing(model, x, data, fixed):
         "s10_weekday_abc": [],
         "s10_weekday_avoid_4p": [],
     }
-    n = len(data.employees)
     fri_sat = set(data.fridays) | set(data.saturdays)
 
     for d in range(data.num_days):
-        a_sum = sum(x[e][d]["A"] for e in range(n))
-        b_sum = sum(x[e][d]["B"] for e in range(n))
-        c_sum = sum(x[e][d]["C"] for e in range(n))
+        day = d + 1
+        non_trainees = [
+            e
+            for e, emp in enumerate(data.employees)
+            if not _is_trainee_on(data, emp, day)
+        ]
+        if not non_trainees:
+            continue
+        a_sum = sum(x[e][d]["A"] for e in non_trainees)
+        b_sum = sum(x[e][d]["B"] for e in non_trainees)
+        c_sum = sum(x[e][d]["C"] for e in non_trainees)
         day_total = a_sum + b_sum + c_sum
 
         if d in fri_sat:
@@ -193,7 +202,7 @@ def add_s10_weekend_staffing(model, x, data, fixed):
             stat_vars["s10_frisat_2a2c"].append(is_2a2c)
             stat_vars["s10_frisat_abc"].append(is_abc)
 
-            m_sum = sum(x[e][d]["M"] for e in range(n))
+            m_sum = sum(x[e][d]["M"] for e in non_trainees)
             terms.append(m_sum * 6)
             stat_vars["s10_frisat_m"].append(m_sum)
         else:

@@ -1,4 +1,18 @@
-from app.scheduler.constraints.hard import _is_trainee
+from app.scheduler.constraints.hard import _is_trainee_on
+
+
+def _is_trainee_any_day(data, emp) -> bool:
+    return any(
+        data.is_employed_on(emp.id, d + 1) and _is_trainee_on(data, emp, d + 1)
+        for d in range(data.num_days)
+    )
+
+
+def _is_solo_any_day(data, emp) -> bool:
+    return any(
+        data.is_employed_on(emp.id, d + 1) and not _is_trainee_on(data, emp, d + 1)
+        for d in range(data.num_days)
+    )
 
 
 def day_in(emp_id, day, mapping):
@@ -142,14 +156,14 @@ def diagnose_detailed(data):
     causes = []
     idx = data.emp_index()
     auto_emps = [e for e in data.employees if getattr(e, "scheduling_mode", "auto") == "auto"]
-    solo_capable = [e for e in auto_emps if not _is_trainee(e)]
-    mentors = [e for e in auto_emps if not _is_trainee(e) and e.role != "pt"]
+    solo_capable = [e for e in auto_emps if _is_solo_any_day(data, e)]
+    mentors = [e for e in auto_emps if _is_solo_any_day(data, e) and e.role != "pt"]
     a_capable = [e for e in solo_capable if "A" in e.available_shifts]
     c_capable = [e for e in solo_capable if "C" in e.available_shifts]
     mentor_a = [e for e in mentors if "A" in e.available_shifts]
     mentor_c = [e for e in mentors if "C" in e.available_shifts]
     non_night = auto_emps
-    trainees = [e for e in auto_emps if _is_trainee(e)]
+    trainees = [e for e in auto_emps if _is_trainee_any_day(data, e)]
 
     if len(a_capable) < 1:
         causes.append(_cause("coverage_gap", "critical",
@@ -169,11 +183,16 @@ def diagnose_detailed(data):
         manual_all = getattr(data, "manual_schedule", {})
         manual_mentors = [
             e for e in data.employees
-            if getattr(e, "scheduling_mode", "auto") == "manual" and not _is_trainee(e) and e.role != "pt"
+            if getattr(e, "scheduling_mode", "auto") == "manual" and e.role != "pt"
         ]
         shortage_days = []
         for d in range(data.num_days):
             day = d + 1
+            if not any(
+                data.is_employed_on(e.id, day) and _is_trainee_on(data, e, day)
+                for e in trainees
+            ):
+                continue
 
             def available(emp):
                 return (
@@ -182,13 +201,22 @@ def diagnose_detailed(data):
                     and getattr(data, "hire_start", {}).get(emp.id, 1)
                     <= day
                     <= data.resign_cutoff.get(emp.id, data.num_days)
+                    and not _is_trainee_on(data, emp, day)
                 )
 
             day_a = [e for e in mentor_a if available(e)] + [
-                e for e in manual_mentors if manual_all.get(e.id, {}).get(day) == "A"
+                e
+                for e in manual_mentors
+                if data.is_employed_on(e.id, day)
+                and not _is_trainee_on(data, e, day)
+                and manual_all.get(e.id, {}).get(day) == "A"
             ]
             day_c = [e for e in mentor_c if available(e)] + [
-                e for e in manual_mentors if manual_all.get(e.id, {}).get(day) == "C"
+                e
+                for e in manual_mentors
+                if data.is_employed_on(e.id, day)
+                and not _is_trainee_on(data, e, day)
+                and manual_all.get(e.id, {}).get(day) == "C"
             ]
             day_mentors = {e.id for e in day_a} | {e.id for e in day_c}
             if not day_a or not day_c or len(day_mentors) < 2:
@@ -260,7 +288,7 @@ def diagnose_detailed(data):
         manual_c = any(
             e.id != emp_id
             and getattr(e, "scheduling_mode", "auto") == "manual"
-            and not _is_trainee(e)
+            and not _is_trainee_on(data, e, day)
             and manual_all.get(e.id, {}).get(day) == "C"
             for e in data.employees
         )
@@ -268,7 +296,7 @@ def diagnose_detailed(data):
             continue
         candidates = [
             e for e in auto_emps
-            if e.id != emp_id and "C" in e.available_shifts and not _is_trainee(e)
+            if e.id != emp_id and "C" in e.available_shifts and not _is_trainee_on(data, e, day)
         ]
         fixed = [e.name for e in candidates if day in data.special_leaves.get(e.id, []) or day in data.designated_off_days.get(e.id, [])]
         if len(candidates) - len(fixed) < 1:

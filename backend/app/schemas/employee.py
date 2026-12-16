@@ -1,4 +1,5 @@
 import re
+from datetime import date
 from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
@@ -96,6 +97,18 @@ def _validate_hire_date(v: str | None) -> str | None:
     return v
 
 
+def _validate_trainee_end_date(v: str | None) -> str | None:
+    if v is None or v == "":
+        return None
+    if not re.fullmatch(r"\d{4}-\d{2}-\d{2}", v):
+        raise ValueError("trainee_end_date 格式須為 YYYY-MM-DD")
+    try:
+        date.fromisoformat(v)
+    except ValueError as exc:
+        raise ValueError("trainee_end_date 格式須為 YYYY-MM-DD") from exc
+    return v
+
+
 class EmployeeCreate(BaseModel):
     name: str = Field(min_length=1, max_length=255)
     nickname: str | None = Field(default=None, max_length=255)
@@ -111,6 +124,7 @@ class EmployeeCreate(BaseModel):
     weekly_work_days_max: int | None = Field(default=None, ge=0, le=7)
     weekday_shifts: dict[str, list[Shift]] | None = None
     is_trainee: bool = False
+    trainee_end_date: str | None = None
 
     _validate_available_shifts = field_validator("available_shifts")(
         _validate_available_shifts
@@ -120,6 +134,9 @@ class EmployeeCreate(BaseModel):
     )
     _validate_resign_date = field_validator("resign_date")(_validate_resign_date)
     _validate_hire_date = field_validator("hire_date")(_validate_hire_date)
+    _validate_trainee_end_date = field_validator("trainee_end_date")(
+        _validate_trainee_end_date
+    )
 
 
 class EmployeeUpdate(BaseModel):
@@ -137,6 +154,7 @@ class EmployeeUpdate(BaseModel):
     weekly_work_days_max: int | None = Field(default=None, ge=0, le=7)
     weekday_shifts: dict[str, list[Shift]] | None = None
     is_trainee: bool | None = None
+    trainee_end_date: str | None = None
     is_active: int | None = Field(default=None, ge=0, le=1)
 
     _validate_available_shifts = field_validator("available_shifts")(
@@ -147,6 +165,9 @@ class EmployeeUpdate(BaseModel):
     )
     _validate_resign_date = field_validator("resign_date")(_validate_resign_date)
     _validate_hire_date = field_validator("hire_date")(_validate_hire_date)
+    _validate_trainee_end_date = field_validator("trainee_end_date")(
+        _validate_trainee_end_date
+    )
 
 
 class EmployeeOut(BaseModel):
@@ -167,6 +188,7 @@ class EmployeeOut(BaseModel):
     weekly_work_days_max: int | None = None
     weekday_shifts: dict[str, list[str]] | None = None
     is_trainee: bool = False
+    trainee_end_date: str | None = None
     is_active: int
     created_at: str
     updated_at: str

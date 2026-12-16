@@ -117,6 +117,27 @@ def employment_window_error(emp: Employee, year: int, month: int, day: int) -> s
     return None
 
 
+def is_trainee_on(emp, year: int, month: int, day: int) -> bool:
+    """員工在指定日期（1-based）是否仍處於見習中（含 trainee_end_date 當天）。"""
+    if not (bool(getattr(emp, "is_trainee", False)) or getattr(emp, "role", None) == TRAINEE_ROLE):
+        return False
+    end = getattr(emp, "trainee_end_date", None)
+    if not end:
+        return True
+    iso = f"{month_key(year, month)}-{day:02d}"
+    return iso <= end
+
+
+def is_trainee_in_month(emp, year: int, month: int) -> bool:
+    """員工在指定月份是否至少有一天處於見習中（用於月統計與介面顯示）。"""
+    if not (bool(getattr(emp, "is_trainee", False)) or getattr(emp, "role", None) == TRAINEE_ROLE):
+        return False
+    end = getattr(emp, "trainee_end_date", None)
+    if not end:
+        return True
+    return end >= f"{month_key(year, month)}-01"
+
+
 def _to_json(shifts: list[str] | None) -> str:
     return json.dumps(shifts or [], ensure_ascii=False)
 
@@ -262,6 +283,9 @@ def create_employee(db: Session, data: EmployeeCreate) -> Employee:
     tag = data.tag or None
     if role == HOUSEKEEPING_ROLE or tag:
         is_trainee = False
+    trainee_end = (data.trainee_end_date or None) if is_trainee else None
+    if hire and trainee_end and trainee_end < hire:
+        raise ValueError("見習結束日不可早於到職日")
     employee = Employee(
         name=data.name,
         nickname=data.nickname or None,
@@ -277,6 +301,7 @@ def create_employee(db: Session, data: EmployeeCreate) -> Employee:
         weekly_work_days_max=w_max,
         weekday_shifts=_to_weekday_shifts_json(ws),
         is_trainee=1 if is_trainee else 0,
+        trainee_end_date=trainee_end,
     )
     db.add(employee)
     db.commit()
@@ -365,6 +390,16 @@ def update_employee(db: Session, employee: Employee, data: EmployeeUpdate) -> Em
     next_resign = (payload["resign_date"] or None) if "resign_date" in payload else employee.resign_date
     if next_hire and next_resign and next_hire > next_resign:
         raise ValueError("離職日不可早於到職日")
+    next_trainee_end = (
+        (payload["trainee_end_date"] or None)
+        if "trainee_end_date" in payload
+        else employee.trainee_end_date
+    )
+    if not next_is_trainee:
+        next_trainee_end = None
+    if next_hire and next_trainee_end and next_trainee_end < next_hire:
+        raise ValueError("見習結束日不可早於到職日")
+    employee.trainee_end_date = next_trainee_end
 
     if "hire_date" in payload:
         employee.hire_date = next_hire
@@ -449,6 +484,7 @@ def to_out(employee: Employee) -> dict:
         "weekly_work_days_max": employee.weekly_work_days_max,
         "weekday_shifts": _from_weekday_shifts_json(employee.weekday_shifts),
         "is_trainee": bool(employee.is_trainee),
+        "trainee_end_date": employee.trainee_end_date,
         "is_active": employee.is_active,
         "created_at": employee.created_at,
         "updated_at": employee.updated_at,

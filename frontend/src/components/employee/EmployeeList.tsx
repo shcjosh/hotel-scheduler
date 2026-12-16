@@ -40,6 +40,8 @@ interface EmployeeListProps {
 }
 
 export function EmployeeList({ employees, onEdit, onDelete, onResign, onMoveUp, onMoveDown, reorderable = true, readOnly = false }: EmployeeListProps) {
+  const now = new Date()
+  const todayIso = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`
   if (employees.length === 0) {
     return (
       <div className="rounded-lg border border-dashed border-gray-300 bg-white p-12 text-center text-gray-500">
@@ -123,9 +125,27 @@ export function EmployeeList({ employees, onEdit, onDelete, onResign, onMoveUp, 
                 <div className="flex items-center gap-1.5">
                   <span>{ROLE_LABELS[emp.role]}</span>
                   {(emp.is_trainee || emp.role === 'trainee') && (
-                    <span className="rounded bg-sky-100 px-1.5 py-0.5 text-[10px] font-semibold text-sky-700">
-                      見習
-                    </span>
+                    emp.trainee_end_date ? (
+                      emp.trainee_end_date >= todayIso ? (
+                        <span
+                          className="rounded bg-sky-100 px-1.5 py-0.5 text-[10px] font-semibold text-sky-700"
+                          title={`最後一天見習 ${emp.trainee_end_date}，隔天起加入有效人力`}
+                        >
+                          見習至 {emp.trainee_end_date}
+                        </span>
+                      ) : (
+                        <span
+                          className="rounded bg-gray-200 px-1.5 py-0.5 text-[10px] font-semibold text-gray-600"
+                          title="已結束見習，現為有效人力"
+                        >
+                          見習結束 {emp.trainee_end_date}
+                        </span>
+                      )
+                    ) : (
+                      <span className="rounded bg-sky-100 px-1.5 py-0.5 text-[10px] font-semibold text-sky-700">
+                        見習
+                      </span>
+                    )
                   )}
                 </div>
                 {(() => {

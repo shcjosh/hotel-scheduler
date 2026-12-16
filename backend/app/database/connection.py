@@ -74,6 +74,10 @@ def _run_migrations() -> None:
             conn.exec_driver_sql(
                 "ALTER TABLE employees ADD COLUMN is_trainee INTEGER NOT NULL DEFAULT 0"
             )
+        if emp_cols and "trainee_end_date" not in emp_cols:
+            conn.exec_driver_sql(
+                "ALTER TABLE employees ADD COLUMN trainee_end_date TEXT"
+            )
         if emp_cols:
             # 舊版 role='trainee' 無痛轉為一般櫃台 + 見習中勾選
             conn.exec_driver_sql(

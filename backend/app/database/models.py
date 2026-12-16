@@ -36,6 +36,8 @@ class Employee(Base):
     weekday_shifts: Mapped[str | None] = mapped_column(Text, nullable=True)
     # 見習中旗標（0=否, 1=是）；可搭配一般櫃台或 PT 等角色使用（受 H15 見習同行約束、排除 D 班備援）。
     is_trainee: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default="0")
+    # 見習結束日（最後一天見習，YYYY-MM-DD；NULL = 不限期見習直到手動取消勾選）。
+    trainee_end_date: Mapped[str | None] = mapped_column(Text, nullable=True)
     is_active: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
     created_at: Mapped[str] = mapped_column(Text, nullable=False, default=now_iso)
     updated_at: Mapped[str] = mapped_column(Text, nullable=False, default=now_iso)

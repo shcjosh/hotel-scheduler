@@ -21,6 +21,7 @@ from app.services.employee_service import (
     employment_window_error,
     group_clause,
     is_schedulable_on,
+    is_trainee_on,
     visible_in_month_clause,
 )
 
@@ -491,7 +492,7 @@ def validate_cell(
         if not is_schedulable_on(other, year, month, day):
             continue
         other_shift = day_shifts.get(other.id)
-        other_is_trainee = bool(other.is_trainee) or other.role == "trainee"
+        other_is_trainee = is_trainee_on(other, year, month, day)
         is_mentor = other.id != emp_id and not other_is_trainee and other.role != PT_ROLE
         if other_shift == "A":
             a_total += 1
@@ -515,7 +516,7 @@ def validate_cell(
     if d_total > 1:
         v("H1", f"{month}/{day} D 班超過 1 人")
 
-    if bool(emp.is_trainee) or emp.role == "trainee":
+    if is_trainee_on(emp, year, month, day):
         if new_shift == "A" and mentor_a < 1:
             v("H15", "A 班見習生需要同班非見習人員")
         elif new_shift == "C" and mentor_c < 1:

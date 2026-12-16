@@ -16,6 +16,7 @@ export interface EmployeePayload {
   weekly_work_days_max?: number | null
   weekday_shifts?: Record<string, string[]> | null
   is_trainee?: boolean
+  trainee_end_date?: string | null
 }
 
 export async function getEmployees(includeInactive = false): Promise<Employee[]> {

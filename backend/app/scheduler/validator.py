@@ -4,7 +4,7 @@ from app.scheduler.constraints.hard import (
     REST_SHIFTS,
     WORK_SHIFTS,
     _is_pt,
-    _is_trainee,
+    _is_trainee_on,
     pt_allowed_shifts_on,
 )
 from app.scheduler.off_count import count_off_blocks
@@ -40,9 +40,9 @@ def _exempt_manual(data, emp):
     return True
 
 
-def _mentor_eligible(emp):
-    """可帶見習生的非見習人員（不含見習生與 PT）。"""
-    return not _is_trainee(emp) and emp.role != "pt"
+def _mentor_eligible_on(data, emp, day: int) -> bool:
+    """可帶見習生的當日非見習人員（不含見習中人員與 PT）。"""
+    return not _is_trainee_on(data, emp, day) and emp.role != "pt"
 
 
 def _partial_month(data, emp):
@@ -98,10 +98,11 @@ def validate(data, schedule):
 
     # H15 見習同行：A/C 同班需有非見習；B 需 A、C 都有非見習（B 時段與 A/C 重疊）。
     for emp in data.employees:
-        if not _is_trainee(emp) or _exempt_manual(data, emp):
+        if _exempt_manual(data, emp):
             continue
         for d in range(data.num_days):
-            if not _is_employed_on(data, emp, d + 1):
+            day = d + 1
+            if not _is_employed_on(data, emp, day) or not _is_trainee_on(data, emp, day):
                 continue
             s = _shift_at(schedule, emp.id, d)
             if s not in ("A", "B", "C"):
@@ -110,29 +111,29 @@ def validate(data, schedule):
                 1
                 for other in data.employees
                 if other.id != emp.id
-                and _mentor_eligible(other)
-                and _is_employed_on(data, other, d + 1)
+                and _mentor_eligible_on(data, other, day)
+                and _is_employed_on(data, other, day)
                 and _shift_at(schedule, other.id, d) == "A"
             )
             mentor_c = sum(
                 1
                 for other in data.employees
                 if other.id != emp.id
-                and _mentor_eligible(other)
-                and _is_employed_on(data, other, d + 1)
+                and _mentor_eligible_on(data, other, day)
+                and _is_employed_on(data, other, day)
                 and _shift_at(schedule, other.id, d) == "C"
             )
             if s == "A" and mentor_a < 1:
                 violations.append(
-                    _v("H15", emp, d + 1, "A 班見習生需要同班非見習人員")
+                    _v("H15", emp, day, "A 班見習生需要同班非見習人員")
                 )
             elif s == "C" and mentor_c < 1:
                 violations.append(
-                    _v("H15", emp, d + 1, "C 班見習生需要同班非見習人員")
+                    _v("H15", emp, day, "C 班見習生需要同班非見習人員")
                 )
             elif s == "B" and (mentor_a < 1 or mentor_c < 1):
                 violations.append(
-                    _v("H15", emp, d + 1, "B 班見習生需要 A、C 班各有非見習人員")
+                    _v("H15", emp, day, "B 班見習生需要 A、C 班各有非見習人員")
                 )
 
     prev_cache = {}
@@ -484,23 +485,29 @@ def validate_soft(data, schedule):
         if runs < 2:
             warnings.append(_v("S9", emp, None, f"連休 {runs} 次（建議 2 次）"))
 
-    # S10: 白天班組合偏好（五六 2A2C/ABC、平日 ABC/避免4人）
+    # S10: 白天班組合偏好（五六 2A2C/ABC、平日 ABC/避免4人；排除當日見習中人員）
     fri_sat = set(data.fridays) | set(data.saturdays)
     for d in range(data.num_days):
-        a = sum(1 for emp in data.employees if _is_employed_on(data, emp, d + 1) and _shift_at(schedule, emp.id, d) == "A")
-        b = sum(1 for emp in data.employees if _is_employed_on(data, emp, d + 1) and _shift_at(schedule, emp.id, d) == "B")
-        c = sum(1 for emp in data.employees if _is_employed_on(data, emp, d + 1) and _shift_at(schedule, emp.id, d) == "C")
+        day = d + 1
+        s10_emps = [
+            emp
+            for emp in data.employees
+            if _is_employed_on(data, emp, day) and not _is_trainee_on(data, emp, day)
+        ]
+        a = sum(1 for emp in s10_emps if _shift_at(schedule, emp.id, d) == "A")
+        b = sum(1 for emp in s10_emps if _shift_at(schedule, emp.id, d) == "B")
+        c = sum(1 for emp in s10_emps if _shift_at(schedule, emp.id, d) == "C")
         total_day = a + b + c
         if d in fri_sat:
             if total_day >= 4 and not (a == 2 and c == 2 and b == 0):
-                warnings.append(_v("S10", None, d + 1, "週五/六 4 人白天班建議排 2A 2C"))
+                warnings.append(_v("S10", None, day, "週五/六 4 人白天班建議排 2A 2C"))
             elif total_day == 3 and not (a == 1 and b == 1 and c == 1):
-                warnings.append(_v("S10", None, d + 1, "週五/六 3 人白天班建議排 1A 1B 1C"))
+                warnings.append(_v("S10", None, day, "週五/六 3 人白天班建議排 1A 1B 1C"))
         else:
             if total_day >= 4:
-                warnings.append(_v("S10", None, d + 1, f"平日白天班達 {total_day} 人（建議避免 4 人）"))
+                warnings.append(_v("S10", None, day, f"平日白天班達 {total_day} 人（建議避免 4 人）"))
             elif total_day == 3 and not (a == 1 and b == 1 and c == 1):
-                warnings.append(_v("S10", None, d + 1, "平日 3 人白天班建議排 1A 1B 1C"))
+                warnings.append(_v("S10", None, day, "平日 3 人白天班建議排 1A 1B 1C"))
 
     return warnings
 

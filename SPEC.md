@@ -1,6 +1,6 @@
 # 飯店排班系統 (Hotel Shift Scheduler) — 規格書（現況）
 
-- 系統版本：`1.5.0-beta2`（單一來源 `backend/app/version.py`，FastAPI `/health` 與打包 artifact 命名共用）
+- 系統版本：`1.5.1-beta`（單一來源 `backend/app/version.py`，FastAPI `/health` 與打包 artifact 命名共用）
 - 本檔只描述**現況**（對應實際程式碼）。
 - 版本演進與歷史見 `RELEASE-NOTES.md`；未實作方向與備選方案見 `ROADMAP.md`。
 
@@ -61,15 +61,15 @@ v1.4.0 起「身分（`role`）」、「可上班班次（`available_shifts`）�
 | 大夜專職 | `night` | `manual`（`source=night_input`） | D（偏好 D） | 清空班表時唯獨保留 `night_input`（須由「清空大夜」清除）；大夜規則開關預設全關閉（`ignore_all=true`） |
 | 管理職 | `manager` | `auto` | M/A/B/C/D（偏好 M） | S8 權重（-15）鼓勵上 M；受每月店長卡班上限約束；D 班備援次順位；PDF 的 M 班預設留白 |
 | PT（兼職） | `pt` | `auto` | A/B/C（禁 D） | 支援自動／手動。自動排班豁免正職休假規則（H2/H3/H9/H12/S6/S9），保留 H4/H5/H8；依 **H16** 設定每週上班天數上下限（跨月週累計上月天數）與 **H7** 星期可上班班次表（`weekday_shifts`）；**S11（-11）少排優先**（優先補人力與避開店長卡班）；不納入 D 班備援、不具帶見習生資格；指定不來日無每月 2 天與連休上限；不寫入 `OFF`（班表留空、PDF 僅顯示上班日與請假，不畫 `/`、`X`） |
-| 見習中（獨立勾選） | `is_trainee=1` | 依身分 | 依身分 | v1.5.0-beta 起獨立為勾選狀態（舊 `role='trainee'` 自動轉為 `general + is_trainee=1`），可搭配一般櫃台或 PT 等本館櫃台使用；自動排班受 **H15 見習同行**約束（不能單獨卡班，見 §4）、不具同行資格、不納入 D 班備援；PDF 類別欄依身分顯示「見習／PT見習／店長見習／大夜見習」 |
+| 見習中（獨立勾選） | `is_trainee=1` | 依身分 | 依身分 | v1.5.0-beta 起獨立為勾選狀態（舊 `role='trainee'` 自動轉為 `general + is_trainee=1`），可搭配一般櫃台或 PT 等本館櫃台使用；v1.5.1-beta 起可選填 **見習結束日（`trainee_end_date`＝最後一天見習）**，採逐日判定：含結束日當天受 **H15 見習同行**約束、不具同行資格、不納入 D 班備援，隔天起自動失效並加入有效人力；班表與統計於當月仍有見習天數時顯示「見習／見習至 M/D」，PDF 類別欄依該月是否仍有見習日顯示「見習／PT見習／店長見習／大夜見習」，結束後的月份不再顯示見習標記 |
 | 外部支援 | 任意 + `tag` | 完全手動 | A1/C1/D1 | 帶標籤（如「二館」）員工：獨立規則，僅可排 `A1/C1/D1/空`（不可排假別）、豁免個人規則、不進求解／PDF 統計／特休／跨月，支援班次計入當日 H1 下限覆蓋 |
 | 房務 | `housekeeping` | 完全手動（畫筆） | A | 固定只上 A（09:00-18:00）／假別（SPECIAL）／休；與櫃台互不干涉：不進求解/驗證/統計/休假/跨月，分群查詢（見 §11）；支援假別，現階段僅特休（SPECIAL）計入週年制/統計（見 §7.1） |
 
 - 員工欄位另含：`nickname`（暱稱，顯示與 PDF 用）、`sort_order`（自訂排序，
   排班表/統計/PDF 依序顯示）、`available_shifts`（JSON；PT 由 `weekday_shifts` 7 天聯集自動同步）、`preferred_shift`、
-  `scheduling_mode`（`auto`｜`manual`）、`is_trainee`（是否見習中，布林）、`weekly_work_days_min` / `weekly_work_days_max`（PT 每週上班天數上下限，可空）、`weekday_shifts`（PT 週一～週日 `"0"~"6"` 可上班班次 JSON，可空）、`resign_date`（最後上班日 YYYY-MM-DD，見 §3.1）、
+  `scheduling_mode`（`auto`｜`manual`）、`is_trainee`（是否見習中，布林）、`trainee_end_date`（最後見習日 YYYY-MM-DD，可空；留空＝持續見習）、`weekly_work_days_min` / `weekly_work_days_max`（PT 每週上班天數上下限，可空）、`weekday_shifts`（PT 週一～週日 `"0"~"6"` 可上班班次 JSON，可空）、`resign_date`（最後上班日 YYYY-MM-DD，見 §3.1）、
   `hire_date`（到職日 YYYY-MM-DD，供特休週年制計算，見 §7.1）
-- **D 班備援指派鏈**（求解前自動）：所有「`scheduling_mode=auto` 且 `available_shifts` 含 `D`（排除見習生與 PT）」的人員，順位為 **非管理職櫃台 → 管理職 → 無法指派**（避開當日休假／請假／已離職者）；
+- **D 班備援指派鏈**（求解前自動）：所有「`scheduling_mode=auto` 且 `available_shifts` 含 `D`（逐日排除當日仍在見習中者與 PT）」的人員，順位為 **非管理職櫃台 → 管理職 → 無法指派**（避開當日休假／請假／已離職者）；
   無法指派時求解直接失敗並列出該日與原因，UI 可「略過該備援日並重排」
 
 ### 3.1 在職期間：到職日（`hire_date`）與離職日（`resign_date`）
@@ -107,7 +107,7 @@ v1.4.0 起「身分（`role`）」、「可上班班次（`available_shifts`）�
   求解失敗診斷（v1.3.1）會檢查「本月可用天數不足」與「指定休假超過應休額度」，
   回報 `h9_cross_month_off` 並建議調整上月最後一週或本月跨月週的休假。
 - **H10 一人一天一班**：每人每天恰好 1 個班次（含 OFF）。
-- **H11 D 班備援**：備援日被指派者（勾選 D 班之非管理職/非見習/非 PT 自動人員 → 管理職）固定排 D，且當日 C 班由他人（含手動人員）或外部支援遞補
+- **H11 D 班備援**：備援日被指派者（勾選 D 班之當日非見習、非 PT 非管理職自動人員 → 當日非見習管理職）固定排 D，且當日 C 班由他人（含手動人員）或外部支援遞補
   （館內無人可遞補 C 時，自動支援偵測會產生當日 C 班支援請求並繼續求解）。
 - **H12 連休**：正職每人每月 1~2 次「連休」（定義見 §8；自動 PT 豁免）。
 - **H13 手動排班固定**：所有 `scheduling_mode=manual` 員工（含大夜專職與手動 PT）在求解模型中固定為班表已輸入值（未輸入日於求解模型內視為 OFF，但不寫回 DB）；其已排之 A/B/C/D 仍計入當日 H1 覆蓋人數。
@@ -117,13 +117,13 @@ v1.4.0 起「身分（`role`）」、「可上班班次（`available_shifts`）�
   另一班（店長等內部人力優先補 C）必須由求解器在日內自行吸收，
   真的排不出就求解失敗並在診斷/驗證中呈現。手動/自動建立請求皆受此限制（同日已有請求 → 擋下）；
   全月請求（day=0）不受限。驗證報告以 H14 列出違規。
-- **H15 見習同行**：見習生（自動模式）不能單獨卡班。
-  - A 班（07:30–15:30）：同日 A 班至少一位非見習且非 PT 人員（上午時段無其他班可重疊）。
-  - C 班（15:30–23:30）：同日 C 班至少一位非見習且非 PT 人員（晚間時段無其他班可重疊）。
+- **H15 見習同行**：見習生（自動模式）在見習期間不能單獨卡班（v1.5.1-beta 起依每日見習狀態判定：無 `trainee_end_date` 或該日 `≤ trainee_end_date` 視為見習中，隔天起自動解除）。
+  - A 班（07:30–15:30）：同日 A 班至少一位當日非見習且非 PT 人員（上午時段無其他班可重疊）。
+  - C 班（15:30–23:30）：同日 C 班至少一位當日非見習且非 PT 人員（晚間時段無其他班可重疊）。
   - B 班（11:30–19:30）：與 A（至 15:30）及 C（15:30 起）重疊，因此同日 A、C
-    都要有非見習且非 PT 人員；B 班本身仍維持最多 1 人（可以是見習生）。
-  - 導師不指定專人：所有非見習、非 PT 之本館員工（含一般手動人員）皆可帶；
-    另一位見習生、PT（可獨立卡班但不能帶見習）、房務、二館支援（tag）都不算同行人員。
+    都要有當日非見習且非 PT 人員；B 班本身仍維持最多 1 人（可以是見習生）。
+  - 導師不指定專人：所有當日非見習、非 PT 之本館員工（含一般手動人員，以及已過見習結束日之正職人員）皆可帶；
+    見習中人員、PT（可獨立卡班但不能帶見習）、房務、二館支援（tag）都不算同行人員。
   - 因見習生佔名額，A/C 最多 2 人（含見習生）、B 最多 1 人；每個班別每天最多
     一位見習生。
 - **H16 PT 每週上班天數限制**（v1.5.0-beta）：自動排班 PT 以週一～週日為一週，滿足 `weekly_work_days_min ≤ 本週上班天數 ≤ weekly_work_days_max`（皆可留空）。
@@ -156,7 +156,7 @@ v1.4.0 起「身分（`role`）」、「可上班班次（`available_shifts`）�
 | S10 | 白天班組合 | 見下 | 五六：恰 2A+2C（B=0）+18、恰 1A+1B+1C +15、M 每人 +6；平日：恰 1A+1B+1C +5、白天班 ≥4 人 -10 |
 | S11 | PT 少排優先 | -11 | 自動 PT 每上一班扣 11 分：不缺人時不硬排 PT；缺人力（H1）、避免店長卡班（S8 -15 > 11）或五六湊 2A2C（+18 > 11）時優先排 PT |
 
-- 見習生視為全職一般人力，計入 S6 公平分配與 S10 白天班組合。
+- 見習生視為全職一般人力，計入 S6 公平分配；**見習期間（當日仍在見習中）不計入 S10 白天班組合**（避免見習生為湊 `1A+1B+1C` 全被排去 B 班，或與 3 位正職同日上班時觸發平日 4 人懲罰），見習結束日隔天起自動重新計入 S10。
 
 ## 6. 班次銜接矩陣
 
@@ -252,7 +252,7 @@ v1.4.0 起「身分（`role`）」、「可上班班次（`available_shifts`）�
 
 | 表 | 用途 / 重點欄位 |
 |---|---|
-| `employees` | name, nickname, tag, sort_order, role(`general`\|`night`\|`cd_backup`\|`manager`\|`housekeeping`\|`pt`), is_trainee(0\|1), available_shifts(JSON), preferred_shift, scheduling_mode(`auto`\|`manual`), weekly_work_days_min, weekly_work_days_max, weekday_shifts(JSON), resign_date（最後上班日，見 §3.1）, hire_date（到職日，見 §7.1）, is_active（軟刪除，向後相容） |
+| `employees` | name, nickname, tag, sort_order, role(`general`\|`night`\|`cd_backup`\|`manager`\|`housekeeping`\|`pt`), is_trainee(0\|1), trainee_end_date（最後見習日 YYYY-MM-DD，可空）, available_shifts(JSON), preferred_shift, scheduling_mode(`auto`\|`manual`), weekly_work_days_min, weekly_work_days_max, weekday_shifts(JSON), resign_date（最後上班日，見 §3.1）, hire_date（到職日，見 §7.1）, is_active（軟刪除，向後相容） |
 | `schedule_entries` | employee_id, y/m/d, shift, source(`auto`\|`manual`\|`night_input`\|`backup`\|`designated`\|`special`)；UNIQUE(emp,y,m,d) |
 | `designated_off_days` | 指定休假；每人每月 ≤2（應用層驗證）；UNIQUE(emp,y,m,d) |
 | `special_leaves` | 請假；+ `leave_type`（預設 SPECIAL）；UNIQUE(emp,y,m,d) |
@@ -487,7 +487,7 @@ cd frontend && npm run dev
 # 單一後端模式（服務前端 build）
 cd frontend && npm run build && cd ../backend && .venv/bin/python run.py
 # 測試（逐檔執行，各自帶 assert 與 temp DB_PATH，非 pytest）
-cd backend && .venv/bin/python tests/test_phase2.py   # 硬性約束（另有 phase3~8、test_night_merge、test_night_leave、test_manager_cap、test_resign、test_annual_leave、test_trainee、test_decoupled_roles、test_database_export、test_database_import）
+cd backend && .venv/bin/python tests/test_phase2.py   # 硬性約束（另有 phase3~8、test_night_merge、test_night_leave、test_manager_cap、test_resign、test_annual_leave、test_trainee、test_trainee_end_date、test_pt、test_decoupled_roles、test_employment_window、test_database_export、test_database_import）
 # 測試資料
 cd backend && .venv/bin/python tests/seed_dev.py
 ```

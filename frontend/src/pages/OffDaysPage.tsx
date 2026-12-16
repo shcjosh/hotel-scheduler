@@ -22,7 +22,9 @@ import {
   displayName,
   isEmployedOn,
   isHousekeeping,
+  isTraineeInMonth,
   isVisibleInMonth,
+  traineeEndInMonthLabel,
 } from '../utils/employee'
 import { PageHeader } from '../components/ui/page-header'
 import { Button } from '../components/ui/button'
@@ -507,7 +509,11 @@ export function OffDaysPage() {
                         <td className="px-3 py-2 font-medium text-slate-800">{displayName(employee)}</td>
                         <td className="px-3 py-2 text-slate-600">
                           {ROLE_LABELS[employee.role] ?? employee.role}
-                          {(employee.is_trainee || employee.role === 'trainee') && '（見習）'}
+                          {isTraineeInMonth(employee, year, month) &&
+                            (() => {
+                              const endLabel = traineeEndInMonthLabel(employee, year, month)
+                              return endLabel ? `（見習至 ${endLabel}）` : '（見習）'
+                            })()}
                         </td>
                         <td className="px-3 py-2 text-right">
                           {employee.role === 'pt'

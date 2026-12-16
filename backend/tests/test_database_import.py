@@ -165,6 +165,7 @@ assert emps[0].weekly_work_days_max is None
 assert emps[0].weekday_shifts is None
 assert emps[0].is_trainee == 0
 assert emps[1].name == "舊見習生" and emps[1].role == "general" and emps[1].is_trainee == 1
+assert emps[0].trainee_end_date is None and emps[1].trainee_end_date is None
 print("[PASS] 舊版 schema DB 匯入後立即自動 migration（含 trainee 轉 general+is_trainee）並可正常查詢")
 
 # 7. 模擬 Windows 檔案鎖定（Path.replace 連續拋出 PermissionError）：應自動退回 SQLite backup 覆蓋成功

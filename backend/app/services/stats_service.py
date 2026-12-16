@@ -138,12 +138,14 @@ def get_month_stats(db: Session, year: int, month: int) -> dict:
             if has_prev else None
         )
         leave_counts = leave_counts_by_emp.get(emp.id, {})
+        month_trainee = employee_service.is_trainee_in_month(emp, year, month)
         per_employee.append({
             "employee_id": emp.id,
             "employee_name": emp.name,
             "nickname": emp.nickname,
             "role": emp.role,
-            "is_trainee": bool(emp.is_trainee) or emp.role == "trainee",
+            "is_trainee": month_trainee,
+            "trainee_end_date": emp.trainee_end_date if month_trainee else None,
             "shift_counts": counts,
             "total_work_days": work_days,
             "total_off_days": counts["OFF"],

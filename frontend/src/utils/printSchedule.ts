@@ -1,6 +1,6 @@
 import type { Employee, LeaveType, MonthScheduleView } from '../types'
 import { getMonthDays, getWeekday, getWeekdayLabel } from './date'
-import { isEmployedOn } from './employee'
+import { isEmployedOn, isTraineeInMonth } from './employee'
 import { buildOffIndexByEmployee, isoDate, type OffDate } from './offDayMarks'
 
 function esc(s: string): string {
@@ -33,10 +33,10 @@ function printName(employee: Employee | undefined, fallback: string): string {
   return employee.nickname ? `${employee.name} ${employee.nickname}` : employee.name
 }
 
-function roleTag(employee: Employee | undefined): string {
+function roleTag(employee: Employee | undefined, year: number, month: number): string {
   if (!employee) return ''
   if (employee.tag) return employee.tag
-  const isTrainee = Boolean(employee.is_trainee || employee.role === 'trainee')
+  const isTrainee = isTraineeInMonth(employee, year, month)
   switch (employee.role) {
     case 'manager':
       return isTrainee ? '店長見習' : '店長'
@@ -45,7 +45,7 @@ function roleTag(employee: Employee | undefined): string {
     case 'cd_backup':
       return isTrainee ? 'C+D見習' : 'C+D'
     case 'trainee':
-      return '見習'
+      return isTrainee ? '見習' : ''
     case 'pt':
       return isTrainee ? 'PT見習' : 'PT'
     default:
@@ -352,6 +352,8 @@ function renderGroupRows(
   managerNames: Set<string>,
   managerBlank: boolean,
   showWeekendTint: boolean,
+  year: number,
+  month: number,
 ): string {
   if (rows.length === 0) return ''
 
@@ -401,7 +403,7 @@ function renderGroupRows(
         rowIndex === 0
           ? `<td class="grp" rowspan="${rows.length}">${esc(groupLabel)}</td>`
           : ''
-      return `<tr>${groupCell}<td class="tag">${esc(roleTag(employee))}</td><td class="name">${esc(printName(employee, name))}</td>${cells.join('')}</tr>`
+      return `<tr>${groupCell}<td class="tag">${esc(roleTag(employee, year, month))}</td><td class="name">${esc(printName(employee, name))}</td>${cells.join('')}</tr>`
     })
     .join('')
 }
@@ -577,6 +579,8 @@ export function buildPrintHtml(opts: PrintScheduleOptions): string {
     managerNames,
     managerBlank,
     showWeekendTint,
+    year,
+    month,
   )
   const hkBody = includeHousekeeping
     ? renderGroupRows(
@@ -589,6 +593,8 @@ export function buildPrintHtml(opts: PrintScheduleOptions): string {
         managerNames,
         managerBlank,
         showWeekendTint,
+        year,
+        month,
       )
     : ''
   const occupancy =

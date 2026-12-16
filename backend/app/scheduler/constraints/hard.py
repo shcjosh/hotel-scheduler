@@ -16,6 +16,17 @@ def _is_trainee(emp) -> bool:
     return bool(getattr(emp, "is_trainee", False)) or getattr(emp, "role", None) == "trainee"
 
 
+def _is_trainee_on(data, emp, day: int) -> bool:
+    """day 為 1-based 日期；判斷員工在該日是否仍處於見習中（含 trainee_end_date 當天）。"""
+    if not _is_trainee(emp):
+        return False
+    end = getattr(emp, "trainee_end_date", None)
+    if not end:
+        return True
+    iso = f"{data.year:04d}-{data.month:02d}-{day:02d}"
+    return iso <= end
+
+
 def pt_allowed_shifts_on(emp, weekday: int) -> set[str]:
     """PT 在指定星期幾（0=週一..6=週日）可上班班次集合（排除 D）。"""
     ws = getattr(emp, "weekday_shifts", None)
@@ -344,25 +355,31 @@ def add_h13_night_manual(model, x, data, fixed):
 
 
 def add_h15_trainee_mentor(model, x, data, fixed):
-    """H15 見習同行：見習生不能單獨卡班。
+    """H15 見習同行：見習生不能單獨卡班（依每日見習狀態判定）。
 
     - A 班：同日 A 班需有非見習人員（A 07:30-15:30 的上午無人重疊）。
     - C 班：同日 C 班需有非見習人員（C 15:30-23:30 的晚間無人重疊）。
     - B 班：B 11:30-19:30 與 A（至 15:30）及 C（15:30 起）重疊，
       因此同日 A、C 都要有非見習人員；B 本身仍維持最多 1 人。
-    - 非見習、非 PT 之本館員工（含手動一般人員）皆具同行資格；見習生、PT、二館支援（tag）與房務不具帶人資格。
+    - 當日非見習、非 PT 之本館員工（含手動一般人員）皆具同行資格；見習中人員、PT、二館支援（tag）與房務不具帶人資格。
     """
-    mentor_idx = [
-        j
-        for j, emp in enumerate(data.employees)
-        if not _is_trainee(emp) and emp.role != "pt"
-    ]
-    for i, emp in enumerate(data.employees):
-        if not _is_trainee(emp) or _is_manual(emp):
+    for d in range(data.num_days):
+        day = d + 1
+        day_trainees = [
+            i
+            for i, emp in enumerate(data.employees)
+            if _is_trainee_on(data, emp, day) and not _is_manual(emp)
+        ]
+        if not day_trainees:
             continue
-        for d in range(data.num_days):
-            mentor_a = sum(x[j][d]["A"] for j in mentor_idx)
-            mentor_c = sum(x[j][d]["C"] for j in mentor_idx)
+        day_mentors = [
+            j
+            for j, emp in enumerate(data.employees)
+            if not _is_trainee_on(data, emp, day) and emp.role != "pt"
+        ]
+        mentor_a = sum(x[j][d]["A"] for j in day_mentors)
+        mentor_c = sum(x[j][d]["C"] for j in day_mentors)
+        for i in day_trainees:
             model.Add(x[i][d]["A"] <= mentor_a)
             model.Add(x[i][d]["C"] <= mentor_c)
             model.Add(x[i][d]["B"] <= mentor_a)

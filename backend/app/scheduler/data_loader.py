@@ -22,6 +22,7 @@ from app.services.employee_service import (
     _from_json,
     _from_weekday_shifts_json,
     is_schedulable_on,
+    is_trainee_on,
     not_housekeeping_clause,
     visible_in_month_clause,
 )
@@ -39,6 +40,7 @@ class EmployeeData:
     weekly_work_days_max: int | None = None
     weekday_shifts: dict[int, list[str]] | None = None
     is_trainee: bool = False
+    trainee_end_date: str | None = None
 
 
 @dataclass
@@ -132,6 +134,7 @@ def load(db: Session, year: int, month: int) -> ShiftScheduleData:
         emp_models_by_id[e.id] = e
         raw_ws = _from_weekday_shifts_json(e.weekday_shifts)
         parsed_ws = {int(k): v for k, v in raw_ws.items()} if raw_ws is not None else None
+        is_tr = bool(e.is_trainee) or (e.role == "trainee")
         employees.append(
             EmployeeData(
                 id=e.id,
@@ -143,7 +146,8 @@ def load(db: Session, year: int, month: int) -> ShiftScheduleData:
                 weekly_work_days_min=e.weekly_work_days_min,
                 weekly_work_days_max=e.weekly_work_days_max,
                 weekday_shifts=parsed_ws,
-                is_trainee=bool(e.is_trainee) or (e.role == "trainee"),
+                is_trainee=is_tr,
+                trainee_end_date=e.trainee_end_date if is_tr else None,
             )
         )
         # 月中到職（到職日在該月內且非 1 日）：設定排班起始日
@@ -236,19 +240,18 @@ def load(db: Session, year: int, month: int) -> ShiftScheduleData:
         if row.assigned_employee_id is not None:
             d_backup_assignments[row.day] = row.assigned_employee_id
 
-    # 指派鏈（v1.4.0）：所有「自動排班且勾選 D 班（排除見習生）」的人員；
+    # 指派鏈（v1.4.0）：所有「自動排班且勾選 D 班（逐日排除見習中）」的人員；
     # 順位：非管理職櫃台 → 管理職 → 無法指派
     d_backup_unfillable: dict[int, str] = {}
-    non_mgr_d_ids = [
-        e.id
+    non_mgr_d_emps = [
+        e
         for e in employees
         if e.scheduling_mode == "auto"
         and "D" in e.available_shifts
-        and not e.is_trainee
         and e.role not in ("manager", "pt")
     ]
-    manager_d_ids = [
-        e.id
+    manager_d_emps = [
+        e
         for e in employees
         if e.scheduling_mode == "auto"
         and "D" in e.available_shifts
@@ -257,8 +260,14 @@ def load(db: Session, year: int, month: int) -> ShiftScheduleData:
     for day in sorted(d_backup_requests):
         if day in d_backup_assignments:
             continue
+        day_non_mgr_ids = [
+            e.id for e in non_mgr_d_emps if not is_trainee_on(e, year, month, day)
+        ]
+        day_manager_ids = [
+            e.id for e in manager_d_emps if not is_trainee_on(e, year, month, day)
+        ]
         assigned = None
-        for eid in non_mgr_d_ids:
+        for eid in day_non_mgr_ids:
             if (
                 day not in designated.get(eid, [])
                 and day not in special.get(eid, [])
@@ -267,7 +276,7 @@ def load(db: Session, year: int, month: int) -> ShiftScheduleData:
                 assigned = eid
                 break
         if assigned is None:
-            for eid in manager_d_ids:
+            for eid in day_manager_ids:
                 if (
                     day not in designated.get(eid, [])
                     and day not in special.get(eid, [])
@@ -276,7 +285,7 @@ def load(db: Session, year: int, month: int) -> ShiftScheduleData:
                     assigned = eid
                     break
         if assigned is None:
-            d_backup_unfillable[day] = _backup_unfillable_reason(non_mgr_d_ids, manager_d_ids)
+            d_backup_unfillable[day] = _backup_unfillable_reason(day_non_mgr_ids, day_manager_ids)
         else:
             d_backup_assignments[day] = assigned
 

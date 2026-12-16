@@ -102,7 +102,7 @@ if not result.success:
 if result.success and result.schedule:
     trainee_name = "見習甲"
     trainee_row = result.schedule[trainee_name]
-    non_trainee_names = [e.name for e in data.employees if e.role != "trainee"]
+    non_trainee_names = [e.name for e in data.employees if not e.is_trainee]
 
     pair_ok = True
     b_cap_ok = True

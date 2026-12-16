@@ -4,6 +4,7 @@ from sqlalchemy.orm import Session
 from app.api.deps import get_db
 from app.schemas.solve import SolveRequest, SolveResponse
 from app.scheduler import data_loader, engine
+from app.scheduler.constraints.hard import _is_trainee_on
 from app.services import schedule_service, snapshot_service, stats_service, status_service, support_service
 
 router = APIRouter()
@@ -29,14 +30,20 @@ def _coverage_gaps(data) -> list[dict]:
     由內部人力吸收另一班）。
     """
     gaps: list[dict] = []
-    capable_a = any(
-        e.scheduling_mode == "auto" and "A" in e.available_shifts and not e.is_trainee
-        for e in data.employees
-    )
-    capable_c = any(
-        e.scheduling_mode == "auto" and "C" in e.available_shifts and not e.is_trainee
-        for e in data.employees
-    )
+    def _has_solo_capable(shift: str) -> bool:
+        return any(
+            e.scheduling_mode == "auto"
+            and shift in e.available_shifts
+            and any(
+                data.is_employed_on(e.id, d + 1)
+                and not _is_trainee_on(data, e, d + 1)
+                for d in range(data.num_days)
+            )
+            for e in data.employees
+        )
+
+    capable_a = _has_solo_capable("A")
+    capable_c = _has_solo_capable("C")
     if not capable_a:
         gaps.append({"day": 0, "shift": "A", "reason": "全月無可獨立上 A 班的非見習員工"})
     if not capable_c:

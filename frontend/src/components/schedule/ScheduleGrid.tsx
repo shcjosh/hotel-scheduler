@@ -1,7 +1,7 @@
 import { useMemo, useState, type KeyboardEvent, type Ref } from 'react'
 import type { Employee, LeaveType, MonthScheduleView } from '../../types'
 import { getWeekday, getWeekdayLabel, isWeekend } from '../../utils/date'
-import { outOfEmploymentReason } from '../../utils/employee'
+import { isTraineeInMonth, outOfEmploymentReason, traineeEndInMonthLabel } from '../../utils/employee'
 import type { PendingMap } from '../../utils/brush'
 import { ShiftCell } from './ShiftCell'
 import { DailyCoverage } from './DailyCoverage'
@@ -146,12 +146,18 @@ export function ScheduleGrid({
             const seqMap = sequenceForEmp(name)
             const monthPrefix = `${year}-${pad(month)}`
             const hiredThisMonth = Boolean(emp?.hire_date && emp.hire_date.slice(0, 7) === monthPrefix)
+            const traineeInMonth = isTraineeInMonth(emp, year, month)
+            const traineeEndLabel = traineeEndInMonthLabel(emp, year, month)
             return (
               <tr key={name} className="hover:bg-brand-50/40">
                 <th className="sticky left-0 z-10 w-32 border-b border-r border-slate-200 bg-white px-2 py-1 text-left text-sm font-medium text-slate-700">
                   <div className="flex flex-col items-start justify-center gap-0.5">
                     {emp?.tag && <Badge tone="warning">{emp.tag}</Badge>}
-                    {(emp?.is_trainee || emp?.role === 'trainee') && <Badge tone="info">見習</Badge>}
+                    {traineeInMonth && (
+                      <span title={emp?.trainee_end_date ? `最後一天見習 ${emp.trainee_end_date}` : undefined}>
+                        <Badge tone="info">{traineeEndLabel ? `見習至 ${traineeEndLabel}` : '見習'}</Badge>
+                      </span>
+                    )}
                     {emp?.role === 'pt' && <Badge tone="info">PT</Badge>}
                     {emp && !emp.tag && emp.role !== 'housekeeping' && emp.role !== 'night' && emp.scheduling_mode === 'manual' && (
                       <Badge>手動</Badge>

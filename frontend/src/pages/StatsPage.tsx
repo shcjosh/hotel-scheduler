@@ -104,7 +104,12 @@ export function StatsPage() {
 
           {tab === 'employees' && (
             <Section title="每人統計" description="班次、休假、連休與偏好滿足度">
-              <EmployeeStatsTable rows={data.per_employee} leaveTypes={data.leave_types ?? []} />
+              <EmployeeStatsTable
+                rows={data.per_employee}
+                leaveTypes={data.leave_types ?? []}
+                year={data.month_summary.year}
+                month={data.month_summary.month}
+              />
             </Section>
           )}
 

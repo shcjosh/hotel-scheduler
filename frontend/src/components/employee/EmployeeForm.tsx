@@ -73,6 +73,7 @@ export function EmployeeForm({ open, employee, onClose, onSubmit }: EmployeeForm
   const [resignDate, setResignDate] = useState('')
   const [hireDate, setHireDate] = useState('')
   const [isTrainee, setIsTrainee] = useState(false)
+  const [traineeEndDate, setTraineeEndDate] = useState('')
   const [weeklyMin, setWeeklyMin] = useState('')
   const [weeklyMax, setWeeklyMax] = useState('')
   const [weekdayShifts, setWeekdayShifts] = useState<Record<string, string[]>>(() =>
@@ -95,6 +96,7 @@ export function EmployeeForm({ open, employee, onClose, onSubmit }: EmployeeForm
       setResignDate(employee.resign_date ?? '')
       setHireDate(employee.hire_date ?? '')
       setIsTrainee(Boolean(employee.is_trainee) || legacyTrainee)
+      setTraineeEndDate(employee.trainee_end_date ?? '')
       setWeeklyMin(employee.weekly_work_days_min != null ? String(employee.weekly_work_days_min) : '')
       setWeeklyMax(employee.weekly_work_days_max != null ? String(employee.weekly_work_days_max) : '')
       setWeekdayShifts(normalizeWeekdayShifts(employee.weekday_shifts, employee.available_shifts))
@@ -109,6 +111,7 @@ export function EmployeeForm({ open, employee, onClose, onSubmit }: EmployeeForm
       setResignDate('')
       setHireDate('')
       setIsTrainee(false)
+      setTraineeEndDate('')
       setWeeklyMin('')
       setWeeklyMax('')
       setWeekdayShifts(defaultWeekdayShifts(['A', 'B', 'C']))
@@ -145,6 +148,7 @@ export function EmployeeForm({ open, employee, onClose, onSubmit }: EmployeeForm
     setPreferred(def.preferred)
     if (next === 'housekeeping') {
       setIsTrainee(false)
+      setTraineeEndDate('')
     }
     if (next === 'pt') {
       setWeekdayShifts(defaultWeekdayShifts(def.shifts))
@@ -215,6 +219,12 @@ export function EmployeeForm({ open, employee, onClose, onSubmit }: EmployeeForm
         return
       }
     }
+    const effectiveTrainee = role === 'housekeeping' || isSupportTag ? false : isTrainee
+    const normalizedTraineeEnd = effectiveTrainee ? traineeEndDate.trim() || null : null
+    if (normalizedTraineeEnd && hireDate.trim() && normalizedTraineeEnd < hireDate.trim()) {
+      setError('見習結束日不可早於到職日')
+      return
+    }
     setSaving(true)
     setError(null)
     try {
@@ -232,7 +242,8 @@ export function EmployeeForm({ open, employee, onClose, onSubmit }: EmployeeForm
           weekly_work_days_min: role === 'pt' ? parsedMin : null,
           weekly_work_days_max: role === 'pt' ? parsedMax : null,
           weekday_shifts: role === 'pt' ? weekdayShifts : null,
-          is_trainee: role === 'housekeeping' || isSupportTag ? false : isTrainee,
+          is_trainee: effectiveTrainee,
+          trainee_end_date: normalizedTraineeEnd,
         },
         role === 'night' ? nightRules : null,
       )
@@ -346,20 +357,58 @@ export function EmployeeForm({ open, employee, onClose, onSubmit }: EmployeeForm
 
         {role !== 'housekeeping' && !isSupportTag && (
           <Field label="見習狀態">
-            <label className="flex items-start gap-2 rounded-md border border-slate-200 bg-slate-50/70 px-3 py-2 text-sm text-slate-700">
-              <input
-                type="checkbox"
-                checked={isTrainee}
-                onChange={(e) => setIsTrainee(e.target.checked)}
-                className="mt-0.5 h-4 w-4 rounded border-slate-300 text-indigo-600"
-              />
-              <span>
-                <span className="font-medium">見習中</span>
-                <span className="block text-xs text-slate-500">
-                  不能單獨卡班，需非見習正職／管理職同行（H15），且不納入 D 班備援；可搭配一般櫃台或 PT 使用。
+            <div className="space-y-2 rounded-md border border-slate-200 bg-slate-50/70 px-3 py-2 text-sm text-slate-700">
+              <label className="flex items-start gap-2">
+                <input
+                  type="checkbox"
+                  checked={isTrainee}
+                  onChange={(e) => {
+                    const checked = e.target.checked
+                    setIsTrainee(checked)
+                    if (!checked) setTraineeEndDate('')
+                  }}
+                  className="mt-0.5 h-4 w-4 rounded border-slate-300 text-indigo-600"
+                />
+                <span>
+                  <span className="font-medium">見習中</span>
+                  <span className="block text-xs text-slate-500">
+                    不能單獨卡班，需非見習正職／管理職同行（H15），且不納入 D 班備援；可搭配一般櫃台或 PT 使用。
+                  </span>
                 </span>
-              </span>
-            </label>
+              </label>
+
+              {isTrainee && (
+                <div className="border-t border-slate-200/80 pt-2 pl-6">
+                  <label
+                    htmlFor={`${baseId}-trainee-end-date`}
+                    className="block text-xs font-medium text-slate-600"
+                  >
+                    見習結束日（最後一天見習，選填）
+                  </label>
+                  <div className="mt-1 flex items-center gap-2">
+                    <input
+                      id={`${baseId}-trainee-end-date`}
+                      type="date"
+                      value={traineeEndDate}
+                      onChange={(e) => setTraineeEndDate(e.target.value)}
+                      className={controlClassName}
+                    />
+                    {traineeEndDate && (
+                      <button
+                        type="button"
+                        onClick={() => setTraineeEndDate('')}
+                        className="shrink-0 rounded-md border border-slate-300 bg-white px-2.5 py-1.5 text-xs text-slate-600 hover:bg-slate-50"
+                      >
+                        清除
+                      </button>
+                    )}
+                  </div>
+                  <p className="mt-1 text-xs text-slate-500">
+                    含當天仍為見習（受 H15 見習同行約束）；隔天起自動失效並加入有效人力排班。留空＝持續見習直到手動取消勾選。
+                  </p>
+                </div>
+              )}
+            </div>
           </Field>
         )}
 
