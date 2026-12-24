@@ -1,6 +1,6 @@
 # 飯店排班系統 (Hotel Shift Scheduler) — 規格書（現況）
 
-- 系統版本：`1.5.1`（單一來源 `backend/app/version.py`，FastAPI `/health` 與打包 artifact 命名共用）
+- 系統版本：`1.6.0-beta`（單一來源 `backend/app/version.py`，FastAPI `/health` 與打包 artifact 命名共用）
 - 本檔只描述**現況**（對應實際程式碼）。
 - 版本演進與歷史見 `RELEASE-NOTES.md`；未實作方向與備選方案見 `ROADMAP.md`。
 
@@ -85,7 +85,7 @@ v1.4.0 起「身分（`role`）」、「可上班班次（`available_shifts`）�
   軟刪除（`is_active=0`）的員工復原為可見，讓歷史班表回來。
 - `is_active` 保留為軟刪除欄位（向後相容），新流程不再使用。
 
-## 4. 硬性約束（H1~H16，必須滿足）
+## 4. 硬性約束（H1~H17，必須滿足）
 
 實作於 `backend/app/scheduler/constraints/hard.py`。
 
@@ -130,6 +130,7 @@ v1.4.0 起「身分（`role`）」、「可上班班次（`available_shifts`）�
   - 跨月首週（有 `previous_month_links` 時）累計上月同週已上班天數；
   - 若該週因指定不來日／請假／星期不可上班或月中到離職導致可排天數少於下限，下限自動放寬為該週實際可排天數；
   - 月末不完整週先扣除同週落在下月星期可上班日數再計當月必須排滿的下限（例如只上週一～三且月末為週三時，當月該週仍須排滿下限）。
+- **H17 七休一**（v1.6.0-beta）：保留 H4（最多連上 5 天）不變，額外要求任意連續 7 天內（含跨月，透過 `previous_month_links` 6 天資料）至少有 **1 天一般休／指定休 `OFF`**；所有請假（特休／事假／病假／公假／自訂假別，`SPECIAL`）皆**不計入**。適用所有自動排班員工（含自動 PT），豁免手動模式與月中到職／離職員工。
 - **店長卡班上限（MCAP；非 H 編號）**：每月設定 `manager_backup_cap:{y}:{m}` =
   每位自動排班管理職（店長）可被排 A/C 的格數上限，留空 = 不限制。求解時為硬性上限；
   超過上限的缺口由 solve 流程自動轉為支援請求（見 §13.3）。僅約束求解，
@@ -139,7 +140,7 @@ v1.4.0 起「身分（`role`）」、「可上班班次（`available_shifts`）�
 - **手動模式（`scheduling_mode=manual`）**：求解器、驗證報告、格位即時檢查一律豁免所有個人規則（H2~H9/H12 與軟性規則）。
 - **大夜規則開關**（`role=night`）：逐人逐條 H2/H3/H4/H12 開關 + 「無視所有規則」（`rule_name='ALL'`），**v1.4.0 起預設全部關閉（`ignore_all=true`）**；僅在使用者明確取消勾選「無視所有規則」並開啟個別規則時，才於驗證報告／大夜驗證／格位即時檢查中呈現。
 
-## 5. 軟性約束（S1~S3、S5~S11，最大化目標函數）
+## 5. 軟性約束（S1~S3、S5~S13，最大化目標函數）
 
 實作於 `constraints/soft.py`（S4 已於 v1.0.3 移除，編號不遞補）。
 
@@ -155,6 +156,8 @@ v1.4.0 起「身分（`role`）」、「可上班班次（`available_shifts`）�
 | S9 | 連休 2 次優先 | +8 | 正職每人連休次數（排除 PT）；**跨月公平（K.1 B 級）**：上月連休 <2 次者權重提高為 +14 |
 | S10 | 白天班組合 | 見下 | 五六：恰 2A+2C（B=0）+18、恰 1A+1B+1C +15、M 每人 +6；平日：恰 1A+1B+1C +5、白天班 ≥4 人 -10 |
 | S11 | PT 少排優先 | -11 | 自動 PT 每上一班扣 11 分：不缺人時不硬排 PT；缺人力（H1）、避免店長卡班（S8 -15 > 11）或五六湊 2A2C（+18 > 11）時優先排 PT |
+| S12 | PT 避免上國定假日 | -25 | 自動 PT 排在國定假日每班額外扣 25 分（與 S11 合計 -36，優先於店長卡班 S8 -15 與五六 2A2C +18；仍維持軟性，缺人或卡班上限／PT 最低天數時仍可排入） |
+| S13 | 主會日店長優先排 A/M | -25 | 主會日自動管理職（店長）排 `B/C/D/OFF` 每筆扣 25 分（`A`/`M`/`SPECIAL` 請假不扣；結合 S5/S8 優先 `M`、必要時補 `A`、盡量避免休假） |
 
 - 見習生視為全職一般人力，計入 S6 公平分配；**見習期間（當日仍在見習中）不計入 S10 白天班組合**（避免見習生為湊 `1A+1B+1C` 全被排去 B 班，或與 3 位正職同日上班時觸發平日 4 人懲罰），見習結束日隔天起自動重新計入 S10。
 
@@ -238,7 +241,7 @@ v1.4.0 起「身分（`role`）」、「可上班班次（`available_shifts`）�
 
 1. **資料來源**：`GET /cross-month/{y}/{m}?reload=true` 自動讀上月排班結果；
    無上月資料時可手動輸入（POST）
-2. **銜接預覽**：`GET /cross-month/preview/{y}/{m}` 檢查上月末→本月首 H5 合規
+2. **銜接預覽**：`GET /cross-month/preview/{y}/{m}` 檢查上月末→本月首 H5/H4/H17 合規（上月連續 6 天無 `OFF` 且本月 1 日未排 `OFF` 時提示 H17）
 3. **跨月週**：H9（見 §4）
 4. **跨月連續上班**：H8 的 6 天視窗檢查（見 §4）
 5. **跨月連休公平**：data_loader 自動由上月 ScheduleEntry 計算每人上月連休次數，
@@ -264,7 +267,7 @@ v1.4.0 起「身分（`role`）」、「可上班班次（`available_shifts`）�
 | `previous_month_links` | 每人上月末 6 天班次（day_6~day_1_shift；v1.2.0 起由 5 天擴為 6 天，供 1 日為週日時跨月週計數）, source(`auto`\|`manual`)；UNIQUE(emp,y,m) |
 | `night_rule_overrides` | PK 邏輯 (employee_id, rule_name)；rule_name=`H2`/`H3`/`H4`/`H12`/`ALL`（ALL=無視所有規則）, enabled |
 | `support_requests` | y/m/d, shift(`A`\|`C`), reason, status(`open`\|`resolved`\|`ignored`), resolution, source(`auto`\|`manual`)；day=0 表示「全月」（結構性缺人）；**H14：同日（day>0）最多一筆（UNIQUE(y,m,day) 由服務層保證）**；UNIQUE(y,m,d,shift) |
-| `settings` | key(PK)-value；預設 `hotel_name=清翼居府中館`、`user_name`；另存 solve meta：`solve:{y}:{m}` = JSON{status, objective_value, solve_time, soft_constraint_stats}、店長卡班上限 `manager_backup_cap:{y}:{m}`（留空 = 不限制） |
+| `settings` | key(PK)-value；預設 `hotel_name=清翼居府中館`、`user_name`；另存 solve meta：`solve:{y}:{m}` = JSON{status, objective_value, solve_time, soft_constraint_stats}、店長卡班上限 `manager_backup_cap:{y}:{m}`（留空 = 不限制）、每月國定假日覆寫 `national_holidays:{y}:{m}`（JSON `{"19":"端午節"}`；無列時自動套用台灣預設國定假日，存 `"{}"` 表示該月清空）、每月主會日期覆寫 `main_meetings:{y}:{m}`（JSON `[6]`；無列時套用內建預設如 2027 全年 12 天，存 `"[]"` 表示該月清空） |
 | `annual_leave_adjustments` | 特休週年期間的期初已用與額度覆寫；employee_id, period_start, opening_used_days, entitlement_override(NULL=法定), note；UNIQUE(emp, period_start)（見 §7.1） |
 | `annual_leave_manual_entries` | 半天/臨時特休紀錄；employee_id, entry_date, days, note（不寫入班表，見 §7.1） |
 
@@ -313,6 +316,10 @@ v1.4.0 起「身分（`role`）」、「可上班班次（`available_shifts`）�
 - **設定** `settings`：GET `/settings`、GET/PUT `/settings/{key}`
   （列印相關：`branch_name` 抬頭第二行、`print_notes` 頁尾注意事項、
   `month_notes:{y}:{m}` 每月節日 JSON，key 形如 `month_notes:2026:10`）
+- **國定假日** `holidays`：GET/PUT/DELETE `/holidays/{y}/{m}`
+  （內建台灣法定國定假日含 2025 修法新制 16 天，2025–2030 含農曆／節氣日期；PUT 可自訂或清空覆寫，DELETE 恢復台灣預設）
+- **主會日期** `meetings`：GET/PUT/DELETE `/meetings/{y}/{m}`
+  （內建 2027 全年 12 個主會日期；PUT 可自訂或清空覆寫，DELETE 恢復預設）
 - **統計/匯出**：GET `/stats/{y}/{m}`（含上月連休次數與 S1~S10 細項）、
   GET `/export/{y}/{m}/csv`、GET `/export/{y}/{m}/json`、
   GET `/database/info`（整庫大小/筆數/更新時間）、
@@ -329,11 +336,11 @@ v1.3.0 起房務班表併入班表頁分頁，`/housekeeping` 轉址保留舊書
 
 | 路由 | 頁面 | 重點 |
 |---|---|---|
-| `/` | SchedulePage 班表 | `?group=front`（預設）／`?group=housekeeping` 切換櫃台／房務分頁。櫃台：月排班表（橫軸日期、縱軸員工依 sort_order）+ 每日覆蓋列（綠圈=A/C、綠同心圓=A/B/C、紅字=缺班；不含 D，A1/C1 計入）+ 畫筆（單擊／拖曳連塗、角色限制）+ 暫存修改（復原/重做、放棄、檢查並套用）+ 格位編輯 modal + 大夜格位輸入 + 本月狀態列 + 右側抽屜（驗證／支援／大夜／版本）+ `⋯` 選單（清空班表、清空大夜、鎖定/解鎖，皆需確認）+ PDF 列印預覽（見 §12.1）。房務：A／假別／休手動排班，不做規則檢測，抽屜只有版本分頁，下方特休紀錄面板 |
+| `/` | SchedulePage 班表 | `?group=front`（預設）／`?group=housekeeping` 切換櫃台／房務分頁。櫃台：月排班表（橫軸日期含國定假日與主會標記、縱軸員工依 sort_order）+ 每日覆蓋列（綠圈=A/C、綠同心圓=A/B/C、紅字=缺班；不含 D，A1/C1 計入）+ 畫筆（單擊／拖曳連塗、角色限制）+ 暫存修改（復原/重做、放棄、檢查並套用）+ 格位編輯 modal + 大夜格位輸入 + 本月狀態列 + 右側抽屜（驗證／支援／大夜／版本）+ `⋯` 選單（清空班表、清空大夜、鎖定/解鎖，皆需確認）+ PDF 列印預覽（見 §12.1）。房務：A／假別／休手動排班，不做規則檢測，抽屜只有版本分頁，下方特休紀錄面板 |
 | `/housekeeping` | redirect | `<Navigate replace>` → `/?group=housekeeping` |
 | `/employees` | EmployeesPage | CRUD（v1.3.1 起新增／編輯用右側 Drawer + 共用 Field）+ 角色/可用班次/偏好 + 暱稱/標籤/排序（上移下移）+ 大夜規則開關（含無視所有規則）+ 離職日設定（設離職/取消、復原軟刪除）+ 真刪（僅無歷史資料者）+ 已離職/停用者收合於下方區塊；手機唯讀 |
-| `/off-days` | OffDaysPage 休假與排班 | 兩欄：左側員工清單（指定休假 n/2、請假、連休）＋右側月曆；工具列指定休假／特休／事假／病假／自訂假別（管理假別連到排班規則）；「開始排班」為主要動作，結果以 Toast + 右側抽屜（SolveResult：班次統計/軟性約束/診斷）呈現；下方分頁「本月休假統計／特休紀錄（週年制）」；大夜假別新增/移除會同步班表格位；鎖定月份唯讀 |
-| `/settings` | SettingsPage 排班規則（v1.3.0 新） | 分頁（`?tab=`）：假別管理（CRUD，內建不可刪）／跨月銜接（上月末 6 天自動載入/手動輸入 + 銜接預覽）／求解參數（求解秒數、D 班備援、每月店長卡班上限）／列印設定（`branch_name`、`print_notes`） |
+| `/off-days` | OffDaysPage 休假與排班 | 兩欄：左側員工清單（指定休假 n/2、請假、連休）＋右側月曆（顯示本月國定假日與主會標記並提供調整捷徑）；工具列指定休假／特休／事假／病假／自訂假別（管理假別連到排班規則）；「開始排班」為主要動作，結果以 Toast + 右側抽屜（SolveResult：班次統計/軟性約束/診斷）呈現；下方分頁「本月休假統計／特休紀錄（週年制）」；大夜假別新增/移除會同步班表格位；鎖定月份唯讀 |
+| `/settings` | SettingsPage 排班規則（v1.3.0 新） | 分頁（`?tab=`）：假別管理（CRUD，內建不可刪）／跨月銜接（上月末 6 天自動載入/手動輸入 + 銜接預覽）／求解參數（求解秒數、D 班備援、每月店長卡班上限、每月國定假日與主會日期月曆自訂）／列印設定（`branch_name`、`print_notes`） |
 | `/cross-month` | redirect | `<Navigate replace>` → `/settings?tab=cross-month` |
 | `/stats` | StatsPage 統計報表 | 4 張 KPI（總班次、每人平均上班天數、週末平均上班人數、違規/警告）＋分頁：總覽／每人統計／每日覆蓋／公平性與軟性約束／休假與特休／變更紀錄／備份；CSV/JSON 匯出在頁首；整庫備份/匯入在「備份」分頁 |
 
@@ -432,14 +439,15 @@ cause 類型：`coverage_gap`（無人可上 A/C）、`over_capacity`（每週�
 被迫週末休 >2）、`weekly_off_shortage`（請假涵蓋整週導致無天數排 OFF）、
 `d_backup_gap`（備援日無人遞補 C）、`d_backup_unfillable`（備援無法指派）、
 `cross_month_conflict`（上月末班次與本月 1 日固定格衝突）、`night_violation`、
-`trainee_mentor_gap`（見習生缺少可帶人的非見習且非 PT A/C 人力）、`unknown`。
+`trainee_mentor_gap`（見習生缺少可帶人的非見習且非 PT A/C 人力）、
+`seven_day_off_conflict`（連續 7 天無法排休假 `OFF`，請假不計入 H17 七休一）、`unknown`。
 各 cause 含 severity/message/suggestion。
 
 ### 13.5 規則驗證器（`validator.py`）
 
-`validate()`（H1~H16 結構化違規）+ `validate_soft()`（S1/S2/S3/S7/S8/S9/S10 警告；
+`validate()`（H1~H17 結構化違規）+ `validate_soft()`（S1/S2/S3/S7/S8/S9/S10/S12/S13 警告；
 S5/S6 由 `count_preferred_unsatisfied` / `compute_fairness_spread` 另算）+
-`RULE_DESCRIPTIONS`（H1~H16 + S1~S3、S5~S11 共 26 條）。用於整月驗證報告、
+`RULE_DESCRIPTIONS`（H1~H17 + S1~S3、S5~S13 共 29 條）。用於整月驗證報告、
 大夜驗證、validate-cell、診斷。全部尊重「無視所有規則」的排除。
 H14 由 `data.support_requests`（非 ignored 的每日班次集合）判定同日 ≥2 班。
 PT 僅寫入上班日與請假（未上班日維持空白 `EMPTY`），PDF 類別欄顯示 `PT` 且不畫 `/`、`X` 休假斜線。

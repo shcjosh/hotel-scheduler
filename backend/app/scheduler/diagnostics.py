@@ -151,6 +151,44 @@ def _h9_cross_month_off(data, emp) -> dict | None:
     return None
 
 
+def _h17_seven_day_off_conflicts(data, emp) -> dict | None:
+    """H17：連續 7 天都被請假／D 備援或上月非 OFF 班別占滿，沒有任何一天可排 OFF。"""
+    if getattr(emp, "scheduling_mode", "auto") == "manual" or _is_partial_month(data, emp):
+        return None
+    special = set(data.special_leaves.get(emp.id, []))
+    backup_days = {day for day, eid in data.d_backup_assignments.items() if eid == emp.id}
+    prev = data.previous_month.get(emp.id)
+    is_pt = emp.role == "pt"
+
+    for start in range(-6, data.num_days - 6):
+        forced_non_off = True
+        for off in range(start, start + 7):
+            if off < 0:
+                s = prev[-(-off)] if prev and -off <= len(prev) else None
+                if s is None and is_pt and prev is not None:
+                    s = "OFF"
+                if s is None or s == "OFF":
+                    forced_non_off = False
+                    break
+            else:
+                day = off + 1
+                if day not in special and day not in backup_days:
+                    forced_non_off = False
+                    break
+        if forced_non_off:
+            if start < 0:
+                span = f"跨月至 {data.month}/{start + 7}"
+            else:
+                span = f"{data.month}/{start + 1}~{data.month}/{start + 7}"
+            return _cause(
+                "seven_day_off_conflict",
+                "critical",
+                f"{emp.name} {span} 連續 7 天無法排休假 OFF（請假／特休／公假／病假皆不計入七休一，H17）",
+                "將期間內至少 1 天改為休假（一般休或指定休假），或調整跨月銜接／請假日期",
+            )
+    return None
+
+
 def diagnose_detailed(data):
     """Return structured diagnostics: {likely_causes, constraint_analysis}."""
     causes = []
@@ -275,6 +313,12 @@ def diagnose_detailed(data):
             causes.append(_cause("weekly_off_shortage", "critical",
                 f"{emp.name} 特休涵蓋 {data.month}/{first}~{data.month}/{last} 整個完整週，該週無足夠天數排一般休（H2 每週需 2 天，特休不計入）",
                 "將該週其中 2 天改為指定休假（即可連休），或把部分特休挪到其他週"))
+
+    # H17 seven-day-off conflict: 7 consecutive days forced non-OFF (leave doesn't count)
+    for emp in auto_emps:
+        cause = _h17_seven_day_off_conflicts(data, emp)
+        if cause:
+            causes.append(cause)
 
     manual_all = getattr(data, "manual_schedule", {})
     for day, emp_id in data.d_backup_assignments.items():

@@ -12,6 +12,8 @@ import {
   removeSpecialLeave,
 } from '../api/offDays'
 import { getLeaveTypes } from '../api/leaveTypes'
+import { getMonthHolidays } from '../api/holidays'
+import { getMonthMeetings } from '../api/meetings'
 import { solveSchedule } from '../api/solve'
 import { getScheduleStatus } from '../api/scheduleMeta'
 import { useUIStore } from '../stores/uiStore'
@@ -89,6 +91,16 @@ export function OffDaysPage() {
     queryKey: ['schedule-status', year, month],
     queryFn: () => getScheduleStatus(year, month),
   })
+  const { data: holidaysData } = useQuery({
+    queryKey: ['holidays', year, month],
+    queryFn: () => getMonthHolidays(year, month),
+  })
+  const holidayCount = Object.keys(holidaysData?.holidays ?? {}).length
+  const { data: meetingsData } = useQuery({
+    queryKey: ['meetings', year, month],
+    queryFn: () => getMonthMeetings(year, month),
+  })
+  const meetingCount = meetingsData?.days.length ?? 0
 
   const visibleEmployees = useMemo(
     () => employees.filter((employee) => isVisibleInMonth(employee, year, month) && !isHousekeeping(employee)),
@@ -442,6 +454,8 @@ export function OffDaysPage() {
                 designatedDays={designatedSet}
                 specialDays={specialSet}
                 leaveInfoByDay={leaveInfoByDay}
+                nationalHolidays={holidaysData?.holidays}
+                mainMeetings={meetingsData?.days}
                 runDays={runDays}
                 onToggleDay={toggleDay}
                 readOnly={readOnly}
@@ -460,6 +474,26 @@ export function OffDaysPage() {
               <span className="flex items-center gap-1.5">
                 <CalendarDays className="h-3.5 w-3.5" />
                 連休標記：本月連續休假段
+              </span>
+              <span className="flex items-center gap-1.5">
+                <span className="inline-flex h-4 items-center justify-center rounded bg-rose-100 px-1.5 text-[10px] font-medium text-rose-700">
+                  國定假日
+                </span>
+                本月 {holidayCount} 天（
+                <Link to="/settings?tab=solve" className="text-brand-600 hover:underline">
+                  調整
+                </Link>
+                ）
+              </span>
+              <span className="flex items-center gap-1.5">
+                <span className="inline-flex h-4 items-center justify-center rounded bg-indigo-100 px-1.5 text-[10px] font-medium text-indigo-700">
+                  主會
+                </span>
+                本月 {meetingCount} 天（
+                <Link to="/settings?tab=solve" className="text-brand-600 hover:underline">
+                  調整
+                </Link>
+                ）
               </span>
             </div>
           </div>

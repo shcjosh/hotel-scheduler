@@ -18,6 +18,7 @@ from app.database.models import (
     SupportRequest,
 )
 from app.scheduler.off_count import count_off_blocks
+from app.services import holiday_service, meeting_service
 from app.services.employee_service import (
     _from_json,
     _from_weekday_shifts_json,
@@ -77,8 +78,12 @@ class ShiftScheduleData:
     # 這些員工在該月最後上班日之後固定不排班，且不套用 H2/H3/H4/H12。
     resign_cutoff: dict[int, int] = field(default_factory=dict)
     # 到職月內「月中到職」的員工：emp_id -> 到職日（1-based，> 1）。
-    # 這些員工在該月到職日之前固定不排班，且不套用 H2/H3/H4/H8/H9/H12。
+    # 這些員工在該月到職日之前固定不排班，且不套用 H2/H3/H4/H8/H9/H12/H17。
     hire_start: dict[int, int] = field(default_factory=dict)
+    # 該月生效中的國定假日：{day(1-based): 名稱}（供 S12 PT 避開國定假日）
+    national_holidays: dict[int, str] = field(default_factory=dict)
+    # 該月生效中的主會日期（1-based 排序列表，供 S13 店長優先排 A/M）
+    main_meetings: list[int] = field(default_factory=list)
 
     def emp_index(self) -> dict[int, int]:
         return {emp.id: i for i, emp in enumerate(self.employees)}
@@ -392,6 +397,8 @@ def load(db: Session, year: int, month: int) -> ShiftScheduleData:
         if cap_raw is not None and str(cap_raw).strip().isdigit()
         else None
     )
+    national_holidays = holiday_service.get_month_holidays(db, year, month)
+    main_meetings = meeting_service.get_month_meetings(db, year, month)
 
     return ShiftScheduleData(
         employees=employees,
@@ -420,4 +427,6 @@ def load(db: Session, year: int, month: int) -> ShiftScheduleData:
         manager_backup_cap=manager_backup_cap,
         resign_cutoff=resign_cutoff,
         hire_start=hire_start,
+        national_holidays=national_holidays,
+        main_meetings=main_meetings,
     )

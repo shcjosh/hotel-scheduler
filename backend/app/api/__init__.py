@@ -11,8 +11,10 @@ from app.api.routes import (
     database,
     employees,
     export,
+    holidays,
     leave_types,
     lifecycle,
+    meetings,
     night,
     off_days,
     schedule_meta,
@@ -52,6 +54,8 @@ app.include_router(night.router, prefix=API_PREFIX, tags=["night"])
 app.include_router(support.router, prefix=API_PREFIX, tags=["support"])
 app.include_router(database.router, prefix=API_PREFIX, tags=["database"])
 app.include_router(settings.router, prefix=API_PREFIX, tags=["settings"])
+app.include_router(holidays.router, prefix=API_PREFIX, tags=["holidays"])
+app.include_router(meetings.router, prefix=API_PREFIX, tags=["meetings"])
 app.include_router(stats.router, prefix=API_PREFIX, tags=["stats"])
 app.include_router(export.router, prefix=API_PREFIX, tags=["export"])
 app.include_router(solve.router, prefix=API_PREFIX, tags=["solve"])

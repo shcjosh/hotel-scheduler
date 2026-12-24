@@ -241,6 +241,48 @@ def add_s11_pt_work_minimize(model, x, data, fixed):
     return terms, {"s11": stat_vars}
 
 
+def add_s12_pt_avoid_national_holidays(model, x, data, fixed):
+    """S12：PT 盡量不要上國定假日（每排 1 班懲罰 -25；與 S11 -11 合計 -36，
+    優先於店長卡班 S8 -15 與五六 2A2C +18，但仍保持軟性以免無解）。
+    """
+    terms = []
+    stat_vars = []
+    holidays = getattr(data, "national_holidays", {})
+    holiday_indices = [d - 1 for d in sorted(holidays) if 1 <= d <= data.num_days]
+    if not holiday_indices:
+        return terms, {"s12": stat_vars}
+    for e, emp in enumerate(data.employees):
+        if not _is_pt(emp) or _is_manual(emp):
+            continue
+        for d in holiday_indices:
+            for s in WORK_SHIFTS:
+                terms.append(x[e][d][s] * (-25))
+                stat_vars.append(x[e][d][s])
+    return terms, {"s12": stat_vars}
+
+
+def add_s13_manager_meeting_am(model, x, data, fixed):
+    """S13：主會日店長（管理職）盡量排 A 或 M 班（排 B/C/D/OFF 扣 25 分；請假 SPECIAL 不計）。
+    結合 S5 (+5) 與 S8 (-15)，店長仍優先排 M，必要卡班時優先排 A，並盡量避免在主會日休假。
+    """
+    terms = []
+    stat_vars = []
+    meetings = getattr(data, "main_meetings", [])
+    meeting_indices = [d - 1 for d in sorted(set(meetings)) if 1 <= d <= data.num_days]
+    if not meeting_indices:
+        return terms, {"s13": stat_vars}
+    for e, emp in enumerate(data.employees):
+        if emp.role != "manager" or _is_manual(emp):
+            continue
+        for d in meeting_indices:
+            if not data.is_employed_on(emp.id, d + 1):
+                continue
+            for s in ("B", "C", "D", "OFF"):
+                terms.append(x[e][d][s] * (-25))
+                stat_vars.append(x[e][d][s])
+    return terms, {"s13": stat_vars}
+
+
 SOFT_FUNCTIONS = [
     ("S1", add_s1_avoid_5_consecutive),
     ("S2", add_s2_avoid_b_to_a),
@@ -252,6 +294,8 @@ SOFT_FUNCTIONS = [
     ("S9", add_s9_prefer_off_blocks),
     ("S10", add_s10_weekend_staffing),
     ("S11", add_s11_pt_work_minimize),
+    ("S12", add_s12_pt_avoid_national_holidays),
+    ("S13", add_s13_manager_meeting_am),
 ]
 
 

@@ -288,6 +288,21 @@ def get_cross_month_preview(db: Session, year: int, month: int) -> dict:
                 violations.append(_v(emp, "consecutive_work", "H4",
                     f"上月最後 {consec} 天連續上班，{month}/1 必須休假"))
 
+        non_off = 0
+        for s in reversed(prev_shifts):
+            eff_s = "OFF" if (s is None and emp.role == PT_ROLE) else s
+            if eff_s is not None and eff_s != "OFF":
+                non_off += 1
+            else:
+                break
+        if not is_manual and non_off >= 6:
+            if c1 is not None and c1 != "OFF":
+                violations.append(_v(emp, "seven_day_off", "H17",
+                    f"上月最後 {non_off} 天無休假 OFF（請假不計入），{month}/1 排 {c1} 違反七休一"))
+            elif c1 is None:
+                violations.append(_v(emp, "seven_day_off", "H17",
+                    f"上月最後 {non_off} 天無休假 OFF（請假不計入），{month}/1 必須排休假 OFF（七休一）"))
+
         prev_off = 0
         unknown = False
         for j in range(1, min(weekday_day1, PREV_DAYS) + 1):

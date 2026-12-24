@@ -51,18 +51,18 @@ def _is_employed_day(data, emp, day: int) -> bool:
 
 
 def _rule_enabled(data, emp, rule):
-    """手動排班員工（含大夜專職與手動 PT 等）豁免所有個人規則（H2/H3/H4/H8/H9/H12）；
+    """手動排班員工（含大夜專職與手動 PT 等）豁免所有個人規則（H2/H3/H4/H8/H9/H12/H17）；
     其已輸入的格位由 H13 固定，仍計入當日 H1 覆蓋人數與 H15 同行資格（PT 不含同行）。
 
-    自動 PT 豁免正職休假規則 H2/H3/H9/H12（改由 H16 約束每週上班天數），保留 H4/H8。
+    自動 PT 豁免正職休假規則 H2/H3/H9/H12（改由 H16 約束每週上班天數），保留 H4/H8/H17。
 
     月中到職／離職員工同理：非在職日固定不排班，其週休/連休計數已不完整，
-    故不套用 H2/H3/H4/H12（含依 H2 的 H9）；月中到職另跳過 H8 跨月銜接。"""
+    故不套用 H2/H3/H4/H12/H17（含依 H2 的 H9）；月中到職另跳過 H8 跨月銜接。"""
     if _is_manual(emp):
         return False
     if _is_pt(emp) and rule in ("H2", "H3", "H12"):
         return False
-    if rule in ("H2", "H3", "H4", "H12") and _is_partial_month(data, emp):
+    if rule in ("H2", "H3", "H4", "H12", "H17") and _is_partial_month(data, emp):
         return False
     if rule == "H8" and emp.id in getattr(data, "hire_start", {}):
         return False
@@ -497,6 +497,39 @@ def add_h16_pt_weekly_days(model, x, data, fixed):
                         model.Add(work_sum >= eff_min)
 
 
+def add_h17_seven_day_off(model, x, data, fixed):
+    """H17：七休一（任意連續 7 天內至少 1 天休假 OFF；所有請假 SPECIAL 皆不計入，含跨月）。"""
+    for i, emp in enumerate(data.employees):
+        if not _rule_enabled(data, emp, "H17"):
+            continue
+        for d in range(data.num_days - 6):
+            model.Add(sum(x[i][d + k]["OFF"] for k in range(7)) >= 1)
+
+        if not _rule_enabled(data, emp, "H8"):
+            continue
+        prev = data.previous_month.get(emp.id)
+        if not prev:
+            continue
+        for start in range(-6, 0):
+            prev_off = 0
+            unknown = False
+            for off in range(start, 0):
+                j = -off
+                s = _prev_shift(prev, j)
+                if s is None and _is_pt(emp):
+                    s = "OFF"
+                if s is None:
+                    unknown = True
+                    break
+                if s == "OFF":
+                    prev_off += 1
+            if unknown or prev_off >= 1:
+                continue
+            curr_days = [o for o in range(start, start + 7) if 0 <= o < data.num_days]
+            if curr_days:
+                model.Add(sum(x[i][o]["OFF"] for o in curr_days) >= 1)
+
+
 CONSTRAINT_FUNCTIONS = [
     ("H1", add_h1_daily_coverage),
     ("H2", add_h2_weekly_off_days),
@@ -513,6 +546,7 @@ CONSTRAINT_FUNCTIONS = [
     ("H13", add_h13_night_manual),
     ("H15", add_h15_trainee_mentor),
     ("H16", add_h16_pt_weekly_days),
+    ("H17", add_h17_seven_day_off),
     ("MCAP", add_manager_backup_cap),
     ("RESIGN", add_resign_cutoff),
 ]

@@ -13,6 +13,7 @@ from app.database.models import (
 )
 from app.schemas.schedule import ScheduleEntryCreate, ScheduleEntryUpdate
 from app.scheduler.off_count import count_off_blocks
+from app.services import holiday_service, meeting_service
 from app.services.employee_service import (
     HOUSEKEEPING_ROLE,
     PT_ROLE,
@@ -405,6 +406,8 @@ def validate_cell(
         if overrides.get("ALL", True):
             return {"violations": [], "warnings": []}
         disabled_night = {r for r in ("H4", "H12") if not overrides.get(r, False)}
+        if "H4" in disabled_night:
+            disabled_night.add("H17")
 
     num_days = calendar.monthrange(year, month)[1]
     entries = {
@@ -429,8 +432,11 @@ def validate_cell(
         )
     ).first()
     prev_shifts = (
-        [link.day_5_shift, link.day_4_shift, link.day_3_shift, link.day_2_shift, link.day_1_shift]
-        if link else [None] * 5
+        [
+            link.day_6_shift, link.day_5_shift, link.day_4_shift,
+            link.day_3_shift, link.day_2_shift, link.day_1_shift,
+        ]
+        if link else [None] * 6
     )
     if is_pt and link:
         prev_shifts = ["OFF" if s is None else s for s in prev_shifts]
@@ -453,6 +459,15 @@ def validate_cell(
 
     if is_pt and new_shift == "D":
         v("H7", "PT 人員不可排 D 班")
+    if is_pt and new_shift in WORK_SHIFTS_SET:
+        holidays = holiday_service.get_month_holidays(db, year, month)
+        if day in holidays:
+            w("S12", f"{month}/{day} 為國定假日（{holidays[day]}），PT 建議盡量避免上班")
+    if emp.role == "manager" and new_shift in ("B", "C", "D", "OFF"):
+        meetings = meeting_service.get_month_meetings(db, year, month)
+        if day in meetings:
+            label = "休" if new_shift == "OFF" else f"{new_shift} 班"
+            w("S13", f"{month}/{day} 為主會日，管理職排 {label}，建議盡量排 A 或 M 班")
 
     # H7：手動排了未勾選的班別 → 顯示為軟性警告（可略過、不擋存檔）
     if is_pt:
@@ -563,15 +578,23 @@ def validate_cell(
     )
 
     if not is_partial_month:
-        # H4: 6-day windows containing the cell (extended with prev 5)
+        # H4 / H17: windows containing the cell (extended with prev 6)
         extended = prev_shifts + shifts
-        cell_idx = day + 4  # index in extended
+        cell_idx = day + 5  # index in extended
         for start in range(max(0, cell_idx - 5), min(len(extended) - 5, cell_idx) + 1):
             window = extended[start:start + 6]
             if None in window:
                 continue
             if not any(s in ("OFF", "SPECIAL") for s in window):
                 v("H4", f"連續 6 天上班（含跨月）含 {month}/{day}")
+                break
+
+        for start in range(max(0, cell_idx - 6), min(len(extended) - 6, cell_idx) + 1):
+            window = extended[start:start + 7]
+            if None in window:
+                continue
+            if not any(s == "OFF" for s in window):
+                v("H17", f"連續 7 天無休假 OFF（違反七休一，請假不計入，含 {month}/{day}）")
                 break
 
         if not is_pt:
@@ -650,6 +673,12 @@ def get_validation_report(db: Session, year: int, month: int) -> dict:
             if emp and emp.role == "night":
                 enabled = data.night_rule_overrides.get(emp.id)
                 if enabled is not None and v["rule"] not in enabled:
+                    continue
+        elif v["rule"] == "H17" and v["employee_id"] is not None:
+            emp = next((e for e in data.employees if e.id == v["employee_id"]), None)
+            if emp and emp.role == "night":
+                enabled = data.night_rule_overrides.get(emp.id)
+                if enabled is not None and "H4" not in enabled:
                     continue
         hard_filtered.append(v)
     hard = hard_filtered
