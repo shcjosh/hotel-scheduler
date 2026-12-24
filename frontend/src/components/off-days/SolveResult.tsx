@@ -23,6 +23,8 @@ const SOFT_LABELS: Record<string, string> = {
   s10_weekday_avoid_4p_count: 'S10 平日4人',
   s10_frisat_m_count: 'S10 五六M',
   s11_pt_work_count: 'S11 PT 上班班數',
+  s12_pt_holiday_count: 'S12 PT國定假日',
+  s13_manager_meeting_miss_count: 'S13 主會未排A/M',
 }
 
 function empStats(row: string[]) {

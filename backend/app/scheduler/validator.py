@@ -212,6 +212,37 @@ def validate(data, schedule):
                 real_start = start + 1 if start >= 0 else start
                 violations.append(_v("H4", emp, real_start, "連續 6 天上班（含跨月）"))
 
+    # H17 七休一：任意連續 7 天內至少 1 天休假 OFF（請假 SPECIAL 不計入，含跨月）。
+    for emp in data.employees:
+        if _ignored_night(data, emp) or _exempt_manual(data, emp) or _partial_month(data, emp):
+            continue
+        shifts = schedule.get(emp.id, [])
+        prev = prev_cache[emp.id]
+        for start in range(-6, data.num_days - 6):
+            window = []
+            ok = True
+            for off in range(start, start + 7):
+                if off < 0:
+                    s = prev[-(-off)] if prev and -off <= len(prev) else None
+                    if s is None and _is_pt(emp) and prev is not None:
+                        s = "OFF"
+                    if s is None:
+                        ok = False
+                        break
+                else:
+                    s = shifts[off] if off < len(shifts) else None
+                window.append(s)
+            if not ok or None in window:
+                continue
+            if not any(s == "OFF" for s in window):
+                real_start = start + 1 if start >= 0 else 1
+                msg = (
+                    "跨月連續 7 天無休假 OFF（違反七休一，請假不計入）"
+                    if start < 0
+                    else f"{start+1}~{start+7} 日連續 7 天無休假 OFF（違反七休一，請假不計入）"
+                )
+                violations.append(_v("H17", emp, real_start, msg))
+
     for emp in data.employees:
         if _ignored_night(data, emp) or _exempt_manual(data, emp):
             continue
@@ -509,6 +540,35 @@ def validate_soft(data, schedule):
             elif total_day == 3 and not (a == 1 and b == 1 and c == 1):
                 warnings.append(_v("S10", None, day, "平日 3 人白天班建議排 1A 1B 1C"))
 
+    # S12: PT 盡量避免上國定假日
+    holidays = getattr(data, "national_holidays", {})
+    if holidays:
+        for emp in data.employees:
+            if not _is_pt(emp) or _exempt_manual(data, emp):
+                continue
+            for day, hname in sorted(holidays.items()):
+                if 1 <= day <= data.num_days and _is_employed_on(data, emp, day):
+                    s = _shift_at(schedule, emp.id, day - 1)
+                    if _is_work(s):
+                        warnings.append(
+                            _v("S12", emp, day, f"PT 排在國定假日（{hname}）上 {s} 班（建議避開）")
+                        )
+
+    # S13: 主會日店長盡量排 A 或 M
+    meetings = getattr(data, "main_meetings", [])
+    if meetings:
+        for emp in data.employees:
+            if emp.role != "manager" or _exempt_manual(data, emp):
+                continue
+            for day in sorted(set(meetings)):
+                if 1 <= day <= data.num_days and _is_employed_on(data, emp, day):
+                    s = _shift_at(schedule, emp.id, day - 1)
+                    if s in ("B", "C", "D", "OFF"):
+                        label = "休" if s == "OFF" else f"{s} 班"
+                        warnings.append(
+                            _v("S13", emp, day, f"主會日管理職排 {label}（建議排 A 或 M 班）")
+                        )
+
     return warnings
 
 
@@ -556,9 +616,12 @@ RULE_DESCRIPTIONS = {
     "H13": "手動排班固定", "H14": "一天最多一個支援請求",
     "H15": "見習同行（見習生不能單獨卡班）",
     "H16": "PT 每週上班天數限制",
+    "H17": "七休一（任意 7 天至少 1 天休假，請假不計入）",
     "S1": "避免連續 5 天上班", "S2": "B→A 盡量避免", "S3": "C→B 盡量避免",
     "S5": "偏好班次", "S6": "公平分配",
     "S7": "D 班備援最小化（已併入 H7）", "S8": "管理職備援最小化",
     "S9": "連休 2 次優先", "S10": "五六2A2C/ABC＋平日ABC、避免4人",
     "S11": "PT 少排優先",
+    "S12": "PT 避免上國定假日",
+    "S13": "主會日店長優先排 A/M",
 }

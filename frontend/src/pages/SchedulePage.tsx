@@ -12,6 +12,8 @@ import {
   clearSchedule,
 } from '../api/schedules'
 import { getLeaveTypes } from '../api/leaveTypes'
+import { getMonthHolidays } from '../api/holidays'
+import { getMonthMeetings } from '../api/meetings'
 import { getSettings } from '../api/settings'
 import {
   setScheduleStatus,
@@ -128,6 +130,16 @@ export function SchedulePage() {
   const { data: report, isLoading: reportLoading } = useQuery({
     queryKey: ['validation', year, month],
     queryFn: () => getValidationReport(year, month),
+    enabled: group === 'front',
+  })
+  const { data: holidaysData } = useQuery({
+    queryKey: ['holidays', year, month],
+    queryFn: () => getMonthHolidays(year, month),
+    enabled: group === 'front',
+  })
+  const { data: meetingsData } = useQuery({
+    queryKey: ['meetings', year, month],
+    queryFn: () => getMonthMeetings(year, month),
     enabled: group === 'front',
   })
   const { data: supportRequests = [] } = useQuery({
@@ -622,6 +634,8 @@ export function SchedulePage() {
                 employees={employees}
                 leaveTypes={leaveTypes}
                 pendingChanges={pending}
+                nationalHolidays={group === 'front' ? holidaysData?.holidays : undefined}
+                mainMeetings={group === 'front' ? meetingsData?.days : undefined}
                 showCoverage={group === 'front'}
                 dense={dense}
                 locked={readOnly}

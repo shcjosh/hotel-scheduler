@@ -19,6 +19,8 @@ const ROWS: { key: string; rule: string; desc: string; ideal: string; good: (v: 
   { key: 's10_weekday_avoid_4p_count', rule: 'S10 平日4人', desc: '平日避免4人白天班', ideal: '0 次', good: (v) => v === 0 },
   { key: 's10_frisat_m_count', rule: 'S10 五六M', desc: '五六排 M 班', ideal: '越多越好', good: (v) => v >= 0 },
   { key: 's11_pt_work_count', rule: 'S11', desc: 'PT 上班班數（少排優先）', ideal: '依需求', good: (v) => v >= 0 },
+  { key: 's12_pt_holiday_count', rule: 'S12', desc: 'PT 上國定假日（盡量避免）', ideal: '0 次', good: (v) => v === 0 },
+  { key: 's13_manager_meeting_miss_count', rule: 'S13', desc: '主會日店長未排 A/M', ideal: '0 次', good: (v) => v === 0 },
 ]
 
 export function SoftConstraintTable({ stats }: SoftConstraintTableProps) {

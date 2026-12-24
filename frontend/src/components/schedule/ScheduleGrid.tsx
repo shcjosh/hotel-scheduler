@@ -13,6 +13,8 @@ interface ScheduleGridProps {
   employees: Employee[]
   leaveTypes?: LeaveType[]
   pendingChanges?: PendingMap
+  nationalHolidays?: Record<string, string>
+  mainMeetings?: number[]
   showCoverage?: boolean
   dense?: boolean
   locked?: boolean
@@ -30,6 +32,8 @@ export function ScheduleGrid({
   employees,
   leaveTypes = [],
   pendingChanges = {},
+  nationalHolidays = {},
+  mainMeetings = [],
   showCoverage = true,
   dense = false,
   locked = false,
@@ -47,6 +51,7 @@ export function ScheduleGrid({
   const names = useMemo(() => Object.keys(schedule), [schedule])
   const empByName = useMemo(() => new Map(employees.map((e) => [e.name, e])), [employees])
   const leaveTypeByCode = useMemo(() => new Map(leaveTypes.map((lt) => [lt.code, lt])), [leaveTypes])
+  const meetingSet = useMemo(() => new Set(mainMeetings), [mainMeetings])
   const [hoveredDay, setHoveredDay] = useState<number | null>(null)
 
   const today = new Date()
@@ -112,29 +117,63 @@ export function ScheduleGrid({
               const weekday = getWeekday(year, month, day)
               const weekend = isWeekend(year, month, day)
               const monday = weekday === 1
+              const holidayName = nationalHolidays[String(day)]
+              const isMeeting = meetingSet.has(day)
+              const thTitleParts: string[] = []
+              if (holidayName) thTitleParts.push(`國定假日：${holidayName}`)
+              if (isMeeting) thTitleParts.push('主會日')
+              const thTitle = thTitleParts.length > 0 ? thTitleParts.join('；') : undefined
               return (
                 <th
                   key={day}
+                  title={thTitle}
                   onMouseEnter={() => setHoveredDay(day)}
                   onMouseLeave={() => setHoveredDay(null)}
                   className={cn(
                     'w-10 border-b border-r border-slate-200 px-1 py-1 text-center align-top',
-                    weekend && 'bg-slate-200/80',
+                    holidayName
+                      ? 'bg-rose-50/90'
+                      : isMeeting
+                        ? 'bg-indigo-50/90'
+                        : weekend && 'bg-slate-200/80',
                     monday && 'border-l-2 border-l-slate-300',
-                    hoveredDay === day && !weekend && 'bg-brand-50',
+                    hoveredDay === day && !weekend && !holidayName && !isMeeting && 'bg-brand-50',
                   )}
                 >
                   <div
                     className={cn(
                       'mx-auto flex h-5 w-5 items-center justify-center rounded-full text-xs font-semibold',
-                      isToday(day) ? 'bg-brand-600 text-white' : 'text-slate-800',
+                      isToday(day)
+                        ? 'bg-brand-600 text-white'
+                        : holidayName
+                          ? 'text-rose-600'
+                          : isMeeting
+                            ? 'text-indigo-700'
+                            : 'text-slate-800',
                     )}
                   >
                     {day}
                   </div>
-                  <div className={cn('text-[10px]', weekend ? 'text-red-500' : 'text-slate-400')}>
+                  <div
+                    className={cn(
+                      'text-[10px]',
+                      holidayName
+                        ? 'text-rose-600'
+                        : isMeeting
+                          ? 'text-indigo-600'
+                          : weekend
+                            ? 'text-red-500'
+                            : 'text-slate-400',
+                    )}
+                  >
                     {getWeekdayLabel(weekday)}
                   </div>
+                  {(holidayName || isMeeting) && (
+                    <div className="mt-0.5 flex items-center justify-center gap-0.5 text-[9px] font-semibold leading-none">
+                      {holidayName && <span className="text-rose-600">假</span>}
+                      {isMeeting && <span className="text-indigo-600">會</span>}
+                    </div>
+                  )}
                 </th>
               )
             })}

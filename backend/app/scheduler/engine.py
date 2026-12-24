@@ -287,7 +287,7 @@ def solve_adjust(
 
 def _extract_soft_stats(solver, trackers) -> dict:
     def total(key):
-        return int(round(sum(solver.Value(v) for v in trackers[key])))
+        return int(round(sum(solver.Value(v) for v in trackers.get(key, []))))
 
     stats = {
         "s1_5consecutive_count": total("s1"),
@@ -303,6 +303,8 @@ def _extract_soft_stats(solver, trackers) -> dict:
         "s10_weekday_abc_count": total("s10_weekday_abc"),
         "s10_weekday_avoid_4p_count": total("s10_weekday_avoid_4p"),
         "s11_pt_work_count": total("s11"),
+        "s12_pt_holiday_count": total("s12"),
+        "s13_manager_meeting_miss_count": total("s13"),
     }
     if trackers.get("s6_max") is not None:
         stats["s6_work_days_spread"] = int(
